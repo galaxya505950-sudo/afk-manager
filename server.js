@@ -1396,15 +1396,16 @@ function isOwnPlayer(username) {
   return accounts.some(a => a.mcName && a.mcName.toLowerCase() === u);
 }
 
-// Bevorzugt den Primaer-Account
-function firstOnlineRuntime() {
-  const list = [...bots.values()].filter(x => accountStatus.get(x.name) === 'online' && liveBot(x));
+// Bevorzugt den Primaer-Account; mit serverId nur Bots auf diesem Server
+function firstOnlineRuntime(serverId) {
+  let list = [...bots.values()].filter(x => accountStatus.get(x.name) === 'online' && liveBot(x));
+  if (serverId) list = list.filter(x => (getAccount(x.name)?.server || hauptServerId()) === serverId);
   return list.find(x => x.name === getPrimary()) || list[0];
 }
 
 // Sendet eine Nachricht ueber den ersten online Bot, gibt dessen Namen zurueck
-function sendMinecraftChat(text) {
-  const runtime = firstOnlineRuntime();
+function sendMinecraftChat(text, serverId) {
+  const runtime = firstOnlineRuntime(serverId);
   if (!runtime) return null;
 
   const ok = botWrite(runtime, 'chat', bot => bot.chat(cleanMessage(text).slice(0, MAX_CHAT_LENGTH)));
@@ -2048,8 +2049,67 @@ function motdStrip(motd) {
   return String(motd || '').replace(/§(#[0-9a-fA-F]{6}|.)/g, '');
 }
 
-const chatQueue = [];
-let chatTimer = null;
+// Chat pro Server getrennt: der erste Server bleibt in #chat, jeder weitere
+// bekommt einen eigenen Kanal (#chat-<servername>) neben #chat.
+const chatQueues = new Map();      // serverId -> [Zeilen]
+const chatTimers = new Map();      // serverId -> Timer
+const chatKanaele = new Map();     // serverId -> Promise<Kanal|null>
+const chatKanalServer = new Map(); // Discord-Kanal-ID -> serverId
+
+function hauptServerId() {
+  return servers[0] ? servers[0].id : '';
+}
+
+function chatKanalName(srv) {
+  const slug = String(srv.name || srv.host || srv.id).toLowerCase()
+    .replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+  return 'chat-' + (slug || 'server');
+}
+
+async function chatKanalSuchen(serverId, haupt) {
+  const srv = getServer(serverId);
+  const name = chatKanalName(srv);
+  try {
+    const alle = await haupt.guild.channels.fetch();
+    const ohneDeko = n => String(n || '').toLowerCase().replace(/^[^a-z0-9]+/, '');
+    let ch = alle.find(c => c && c.type === ChannelType.GuildText && ohneDeko(c.name) === name);
+    if (!ch) {
+      ch = await haupt.guild.channels.create({
+        name,
+        type: ChannelType.GuildText,
+        parent: haupt.parentId || undefined,
+        topic: `Minecraft-Chat von ${srv.name} (${srv.host}) – was du hier schreibst, geht auf diesem Server ins Spiel.`
+      });
+      console.log(`[DISCORD] Chat-Kanal für ${srv.name} angelegt: #${name}`);
+    }
+    chatKanalServer.set(ch.id, serverId);
+    return ch;
+  } catch (err) {
+    console.warn(`[DISCORD] Chat-Kanal für ${srv.name} geht nicht (${err.message}) - Chat landet in #chat.`);
+    // spaeter nochmal versuchen (z.B. nachdem das Recht vergeben wurde)
+    setTimeout(() => chatKanaele.delete(serverId), 10 * 60 * 1000).unref?.();
+    return null;
+  }
+}
+
+// Kanal fuer den Chat eines Servers (null = Hauptkanal mit Ueberschrift)
+function chatKanalFuer(serverId) {
+  const haupt = discordChannel('chat');
+  if (!haupt) return Promise.resolve(null);
+  if (!serverId || serverId === hauptServerId() || !servers.some(x => x.id === serverId)) return Promise.resolve(haupt);
+  if (!chatKanaele.has(serverId)) chatKanaele.set(serverId, chatKanalSuchen(serverId, haupt));
+  return chatKanaele.get(serverId);
+}
+
+// Beim Discord-Start: Kanaele fuer alle Server mit Accounts bereitlegen,
+// damit Schreiben in #chat-<server> sofort funktioniert
+function chatKanaeleVorbereiten() {
+  const benutzt = new Set(accounts.map(a => a.server));
+  for (const srv of servers) {
+    if (srv.id !== hauptServerId() && benutzt.has(srv.id)) chatKanalFuer(srv.id);
+  }
+}
 
 // Server-Ansagen kommen bei jedem Bot an ("Hey <Botname>, ...").
 // Nach Discord geht so eine Nachricht nur EINMAL.
@@ -2074,7 +2134,8 @@ function chatDedupeKey(text) {
 function discordChatLine(line) {
   if (!discordChannel('chat')) return;
 
-  const key = chatDedupeKey(line.text);
+  const serverId = line.server || hauptServerId();
+  const key = serverId + '|' + chatDedupeKey(line.text);
   const now = Date.now();
   const zuletzt = chatSeen.get(key);
   if (zuletzt && now - zuletzt < 20000 && key.includes('@')) return;
@@ -2083,19 +2144,30 @@ function discordChatLine(line) {
     for (const [k, t] of chatSeen) if (now - t > 60000) chatSeen.delete(k);
   }
 
-  chatQueue.push(line);
+  if (!chatQueues.has(serverId)) chatQueues.set(serverId, []);
+  const queue = chatQueues.get(serverId);
+  queue.push(line);
 
   // Notbremse bei Chatflut: lieber die aeltesten Zeilen fallenlassen, als
   // unbegrenzt Speicher zu sammeln.
-  if (chatQueue.length > 300) chatQueue.splice(0, chatQueue.length - 300);
+  if (queue.length > 300) queue.splice(0, queue.length - 300);
 
-  if (chatTimer) return;
+  if (chatTimers.has(serverId)) return;
 
-  chatTimer = setTimeout(() => {
-    chatTimer = null;
+  const timer = setTimeout(async () => {
+    chatTimers.delete(serverId);
 
-    const batch = chatQueue.splice(0, chatQueue.length);
+    const batch = queue.splice(0, queue.length);
     if (!batch.length) return;
+
+    const kanal = await chatKanalFuer(serverId);
+    const haupt = discordChannel('chat');
+    const ziel = kanal || haupt;
+    if (!ziel?.isTextBased?.()) return;
+
+    // Landet der Chat eines anderen Servers doch in #chat: farbige Ueberschrift
+    const srv = getServer(serverId);
+    const fremd = ziel === haupt && serverId !== hauptServerId() && servers.length > 1;
 
     const zeilen = batch.map(l => {
       const uhrzeit = new Date(l.t).toLocaleTimeString('de-DE', { hour12: false });
@@ -2109,6 +2181,9 @@ function discordChatLine(line) {
       return `\u001b[1;30m[${uhrzeit}]${ANSI_RESET} ${inhalt}${ANSI_RESET}`;
     });
 
+    const kopf = !fremd ? ''
+      : DISCORD_CHAT_COLORS ? `\u001b[1;36m▌ ${srv.name}${ANSI_RESET}` : `**[${srv.name}]**`;
+
     // Backticks entschaerfen, sonst bricht der Codeblock auf
     const sicher = t => t.replace(/```/g, "'''");
 
@@ -2119,10 +2194,11 @@ function discordChatLine(line) {
     const abschicken = () => {
       if (!block.length) return;
 
-      const text = sicher(block.join('\n'));
-      const inhalt = DISCORD_CHAT_COLORS ? '```ansi\n' + text + '\n```' : text;
+      const text = sicher((kopf && DISCORD_CHAT_COLORS ? [kopf] : []).concat(block).join('\n'));
+      const inhalt = DISCORD_CHAT_COLORS ? '```ansi\n' + text + '\n```' : (kopf ? kopf + '\n' : '') + text;
 
-      discordSend('chat', inhalt).catch(() => {});
+      ziel.send({ content: inhalt.slice(0, 1990), allowedMentions: { parse: [] } })
+        .catch(err => console.error('[DISCORD]', err.message));
       block = [];
       laenge = 0;
     };
@@ -2139,7 +2215,8 @@ function discordChatLine(line) {
     abschicken();
   }, DISCORD_CHAT_DELAY);
 
-  chatTimer.unref?.();
+  timer.unref?.();
+  chatTimers.set(serverId, timer);
 }
 
 // ------------------------------------------------------------
@@ -2432,6 +2509,7 @@ async function setupDiscord() {
 
     await renameOldChannels();
     await resolveKeywordPing(client);
+    chatKanaeleVorbereiten();
 
     // Vorhandene Statusnachricht wiederverwenden statt bei jedem Start eine neue
     await findStatusMessage();
@@ -2443,13 +2521,21 @@ async function setupDiscord() {
   // Discord-Chat -> Minecraft
   discord.on(Events.MessageCreate, async message => {
     if (message.author.bot) return;
-    if (message.channel.id !== DISCORD_CHANNELS.chat) return;
+
+    // #chat = erster Server (sonst irgendein Bot), #chat-<server> = nur dieser Server
+    const imHaupt = message.channel.id === DISCORD_CHANNELS.chat;
+    const serverId = imHaupt ? hauptServerId() : chatKanalServer.get(message.channel.id);
+    if (!imHaupt && !serverId) return;
 
     const text = cleanMessage(message.content);
     if (!text) return;
 
-    if (!sendMinecraftChat(text)) {
-      await discordSend('chat', '❌ Kein Minecraft-Bot ist aktuell online.');
+    const gesendet = sendMinecraftChat(text, serverId) || (imHaupt && sendMinecraftChat(text));
+    if (!gesendet) {
+      await message.channel.send({
+        content: imHaupt ? '❌ Kein Minecraft-Bot ist aktuell online.' : `❌ Kein Bot ist gerade auf ${getServer(serverId).name} online.`,
+        allowedMentions: { parse: [] }
+      }).catch(() => {});
     }
   });
 
@@ -2489,7 +2575,8 @@ async function setupDiscord() {
 
     // Befehle gehen in allen Panel-Kanaelen. Antworten sieht nur, wer den Befehl
     // geschickt hat - so bleiben Status, Logs usw. sauber.
-    if (!Object.values(DISCORD_CHANNELS).includes(interaction.channelId)) {
+    const chatKanal = interaction.channelId === DISCORD_CHANNELS.chat || chatKanalServer.has(interaction.channelId);
+    if (!Object.values(DISCORD_CHANNELS).includes(interaction.channelId) && !chatKanal) {
       await interaction.reply({
         content: '❌ Befehle gehen nur in den Kanälen des Panels.',
         ephemeral: true
@@ -2497,7 +2584,7 @@ async function setupDiscord() {
       return;
     }
 
-    if (interaction.channelId !== DISCORD_CHANNELS.chat) {
+    if (!chatKanal) {
       for (const fn of ['reply', 'deferReply', 'followUp']) {
         if (typeof interaction[fn] !== 'function') continue;
         const orig = interaction[fn].bind(interaction);
