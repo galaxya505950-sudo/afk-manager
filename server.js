@@ -665,7 +665,7 @@ const loginAttempts = new Map();
 
 // Panel-Zusatzdaten
 let primaryName = '';
-const autochat = new Map();       // name -> [{ text, delaySeconds }]
+const autochat = new Map();       // name -> [{ text, delaySeconds, randomSeconds }]
 const queueInfo = new Map();      // name -> { pos, at }
 const controlTimers = new Map();  // "name:control" -> Timeout
 const recentLines = new Map();    // Chat-Dedupe
@@ -690,7 +690,18 @@ function cleanAutochatEntry(e) {
   const text = cleanMessage(e && e.text).slice(0, MAX_CHAT_LENGTH);
   const d = Math.floor(Number(e && e.delaySeconds));
   if (!text || !Number.isFinite(d)) return null;
-  return { text, delaySeconds: Math.min(Math.max(d, 0), 3600) };
+  // Zufall: +/- so viele Sekunden um die Wartezeit herum (0 = immer genau)
+  const r = Math.floor(Number(e && e.randomSeconds));
+  const entry = { text, delaySeconds: Math.min(Math.max(d, 0), 3600) };
+  if (Number.isFinite(r) && r > 0) entry.randomSeconds = Math.min(r, 3600);
+  return entry;
+}
+
+// Tatsaechliche Wartezeit eines Auto-Text-Eintrags (mit Zufall)
+function autochatWartezeitMs(e) {
+  const r = e.randomSeconds || 0;
+  const sek = e.delaySeconds + (r ? (Math.random() * 2 - 1) * r : 0);
+  return Math.max(0, Math.round(sek * 1000));
 }
 
 // "HH:MM" pruefen/normalisieren (z.B. "8:5" -> "08:05")
@@ -1550,7 +1561,7 @@ function attachPanelHooks(name, bot, runtime) {
           // Verbindung kann in der Verzoegerung weggebrochen sein -> nicht blind schreiben
           if (!isCurrent()) return;
           botWrite(runtime, 'autochat', b => b.chat(e.text));
-        }, e.delaySeconds * 1000)
+        }, autochatWartezeitMs(e))
       );
     }
   });
@@ -3071,6 +3082,7 @@ const PROTOKOLL_TEXT = [
   [/^POST \/api\/accounts\/(.+)\/copy$/, 'Account auf weiteren Server kopiert', 1],
   [/^POST \/api\/accounts\/(.+)\/server$/, 'Server gewechselt', 1],
   [/^POST \/api\/accounts\/(.+)\/autochat$/, 'Auto-Chat geändert', 1],
+  [/^POST \/api\/accounts\/(.+)\/autochat\/\d+$/, 'Auto-Chat geändert', 1],
   [/^POST \/api\/accounts\/(.+)\/schedule$/, 'Zeitplan geändert', 1],
   [/^POST \/api\/servers$/, 'Server hinzugefügt'],
   [/^DELETE \/api\/servers\/(.+)$/, 'Server gelöscht', 1],
@@ -3556,6 +3568,32 @@ app.post('/api/accounts/:name/autochat', requireAuth, (req, res) => {
   saveMeta();
   pushAccounts();
 
+  res.json({ ok: true, autochat: list });
+});
+
+// Eintrag aendern (z.B. Wartezeit oder Zufall nachtraeglich einstellen)
+app.post('/api/accounts/:name/autochat/:index', requireAuth, (req, res) => {
+  const name = accountParam(req, res);
+  if (!name) return;
+
+  const list = autochat.get(name) || [];
+  const i = Number(req.params.index);
+  if (!Number.isInteger(i) || i < 0 || i >= list.length) {
+    return res.status(404).json({ error: 'Eintrag nicht gefunden.' });
+  }
+
+  const b = req.body || {};
+  const entry = cleanAutochatEntry({
+    text: b.text !== undefined ? b.text : list[i].text,
+    delaySeconds: b.delaySeconds !== undefined ? b.delaySeconds : list[i].delaySeconds,
+    randomSeconds: b.randomSeconds !== undefined ? b.randomSeconds : list[i].randomSeconds
+  });
+  if (!entry) return res.status(400).json({ error: 'Ungültiger Text oder ungültige Verzögerung.' });
+
+  list[i] = entry;
+  autochat.set(name, list);
+  saveMeta();
+  pushAccounts();
   res.json({ ok: true, autochat: list });
 });
 
@@ -5387,6 +5425,36 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .acc-fold:hover { color: var(--text-main, inherit); background: transparent; }
   .acc-fold-name { cursor: pointer; }
   .account-row.acc-folded > :not(.account-name-line) { display: none !important; }
+  .acc-spacer { flex: 1; }
+  .acc-head { margin-bottom: 6px; }
+  .acc-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+  .srv-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 2px 8px 2px 6px;
+    border-radius: 999px; background: var(--status-off-bg); color: var(--status-off-text); }
+  .srv-pill::before, .srv-name::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--status-off-dot); flex-shrink: 0; }
+  .srv-pill.st-on { background: var(--status-online-bg); color: var(--status-online-text); }
+  .srv-pill.st-on::before, .acc-inst.st-on .srv-name::before { background: var(--status-online-dot); }
+  .srv-pill.st-wait { background: var(--status-other-bg); color: var(--status-other-text); }
+  .srv-pill.st-wait::before, .acc-inst.st-wait .srv-name::before { background: var(--status-other-dot); animation: pulse-dot 1.4s ease-in-out infinite; }
+  .srv-pill.st-queue { background: rgba(138, 99, 255, 0.14); color: #a97fff; }
+  .srv-pill.st-queue::before, .acc-inst.st-queue .srv-name::before { background: #8a63ff; }
+  .acc-inst { margin: 6px 0 0 8px; padding: 8px 10px; border-left: 3px solid var(--border-row); border-radius: 0 10px 10px 0; background: rgba(127,127,127,.045); }
+  .acc-inst.st-on { border-left-color: var(--status-online-dot); }
+  .acc-inst.st-wait { border-left-color: var(--status-other-dot); }
+  .acc-inst.st-queue { border-left-color: #8a63ff; }
+  .acc-inst-line, .acc-inst-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .acc-inst-tools { margin-top: 6px; }
+  .acc-inst .uptime-row { margin-top: 6px; }
+  .srv-name { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13.5px; }
+  .acc-inst-id { font-size: 11px; }
+  .acc-move { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; }
+  .acc-move select { width: auto; margin: 0; font-size: 11.5px; padding: 3px 6px; }
+  .acc-join { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 8px; padding: 6px 10px;
+    border: 1px dashed var(--border-row); border-radius: 10px; }
+  .acc-join select { width: auto; margin: 0; font-size: 12px; padding: 4px 8px; }
+  .ac-zeit { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; color: var(--text-sub); white-space: nowrap; }
+  .ac-zeit input { width: 46px; margin: 0; padding: 2px 4px; font-size: 11px; text-align: right; }
+  .ac-zeit.an { color: var(--accent); }
+  .ac-rand-input { width: 86px; }
   .account-row.acc-folded .account-name-line { margin-bottom: 0; }
 
   /* Verwaltung als Seitenfenster */
@@ -5864,7 +5932,7 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
 
 <div class="layout">
   <div>
-    <div class="card full-only">
+    <div class="card full-only verw-card">
       <h2>Account hinzufügen</h2>
       <input id="newUsername" placeholder="Minecraft-Benutzername" />
       <select id="newAccountServer"></select>
@@ -5907,6 +5975,7 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
       </div>
       <div id="tabSuggestions" class="tab-suggestions"></div>
     </div>
+
 
 
     <div class="cat-control-row">
@@ -6691,19 +6760,22 @@ function toggleAutoChat(username) {
 async function addAutoChat(username) {
   const textEl = document.getElementById('autochat-text-' + username);
   const delayEl = document.getElementById('autochat-delay-' + username);
+  const randEl = document.getElementById('autochat-rand-' + username);
   const text = textEl ? textEl.value.trim() : '';
   const delay = delayEl ? parseInt(delayEl.value, 10) : NaN;
+  const rand = randEl ? Math.max(0, parseInt(randEl.value, 10) || 0) : 0;
   if (!text) { alert('Bitte einen Text eingeben.'); return; }
   if (isNaN(delay) || delay < 0) { alert('Bitte eine gültige Verzögerung in Sekunden eingeben (0 oder mehr).'); return; }
   const res = await fetch('/api/accounts/' + encodeURIComponent(username) + '/autochat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, delaySeconds: delay }),
+    body: JSON.stringify({ text, delaySeconds: delay, randomSeconds: rand }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) { alert(data.error || 'Fehler beim Hinzufügen'); return; }
   if (textEl) textEl.value = '';
   if (delayEl) delayEl.value = '';
+  if (randEl) randEl.value = '';
 }
 async function deleteAutoChat(username, index) {
   await fetch('/api/accounts/' + encodeURIComponent(username) + '/autochat/' + index, { method: 'DELETE' });
@@ -6856,50 +6928,58 @@ async function stopAllAccounts() {
     return (serverListCache || []).filter(function (s) { return !used[s.id]; });
   }
 
-  function copyHtml(a) {
-    var free = freeServersFor(a);
-    if (!free.length) return '';
-    var opts = free.map(function (s) {
-      return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>';
-    }).join('');
-    return '<span class="sub" style="margin-left:10px;">Auch auf:</span>' +
-      '<select class="copy-select" id="copy-' + esc(a.username) + '" ' +
-      'style="width:auto; margin-bottom:0; font-size:12px; padding:4px 8px;">' + opts + '</select>' +
-      btn('copy', a.username, '+ Joinen', 'small ghost', 'Diesen Account zusätzlich auf dem gewählten Server starten');
+  function srvState(a) {
+    if (a.rawStatus === 'online') return a.status && a.status.indexOf('Warteschlange') === 0 ? 'queue' : 'on';
+    if (['connecting', 'logging_in', 'reconnecting'].indexOf(a.rawStatus) >= 0) return 'wait';
+    return 'off';
   }
 
-  function rowHtml(a) {
+  function autochatItemHtml(a, e, i) {
+    var r = e.randomSeconds || 0;
+    return '<div class="autochat-item">' +
+      '<span class="tag">' + (e.text.charAt(0) === '/' ? 'cmd' : 'chat') + '</span>' +
+      '<span class="text" title="' + esc(e.text) + '">' + esc(e.text) + '</span>' +
+      '<label class="ac-zeit" title="Wartezeit nach dem Join in Sekunden">' +
+        '<input type="number" min="0" max="3600" value="' + esc(e.delaySeconds) + '" data-ac-edit="delaySeconds" data-user="' + esc(a.username) + '" data-idx="' + i + '">s</label>' +
+      '<label class="ac-zeit' + (r ? ' an' : '') + '" title="Zufall: sendet bis zu so viele Sekunden früher oder später">±' +
+        '<input type="number" min="0" max="3600" value="' + esc(r) + '" data-ac-edit="randomSeconds" data-user="' + esc(a.username) + '" data-idx="' + i + '">s</label>' +
+      btn('delchat', a.username, '✕', 'icon-btn ghost', 'Löschen', ' data-idx="' + i + '"') +
+      '</div>';
+  }
+
+  // Ein Server-Eintrag eines Accounts (Haupt-Account oder Kopie)
+  function instHtml(a, root) {
     var running = ['online', 'connecting', 'logging_in', 'reconnecting'].indexOf(a.rawStatus) >= 0;
     var u = esc(a.username);
-    var list = (a.autochat || []).map(function (e, i) {
-      return '<div class="autochat-item">' +
-        '<span class="delay-tag">+' + esc(e.delaySeconds) + 's</span>' +
-        '<span class="tag">' + (e.text.charAt(0) === '/' ? 'cmd' : 'chat') + '</span>' +
-        '<span class="text" title="' + esc(e.text) + '">' + esc(e.text) + '</span>' +
-        btn('delchat', a.username, '✕', 'icon-btn ghost', 'Löschen', ' data-idx="' + i + '"') +
-        '</div>';
-    }).join('');
+    var st = srvState(a);
+    var list = (a.autochat || []).map(function (e, i) { return autochatItemHtml(a, e, i); }).join('');
+    var mitZufall = (a.autochat || []).some(function (e) { return e.randomSeconds; });
 
-    var zu = foldedAccs[a.username];
-    return '<div class="account-row' + (zu ? ' acc-folded' : '') + '" data-row="' + u + '">' +
-      '<div class="account-name-line"><button class="acc-fold" data-fold-acc="' + u + '" title="' + (zu ? 'Aufklappen' : 'Einklappen') + '">' + (zu ? '▸' : '▾') + '</button><strong class="acc-fold-name" data-fold-acc="' + u + '">' + u + '</strong>' +
-        (a.copyOf ? '<span class="sub" title="Gleiche Microsoft-Anmeldung wie ' + esc(a.copyOf) + '">↳ ' + esc(a.copyOf) + ' auf ' + esc(a.serverName) + '</span>' : '') +
-        (a.primary ? '<span class="primary-badge">Primär</span>' : '') +
+    return '<div class="acc-inst st-' + st + '" data-inst="' + u + '">' +
+      '<div class="acc-inst-line">' +
+        '<span class="srv-name" title="Server">' + esc(a.serverName || a.server) + '</span>' +
+        (a.username !== root ? '<span class="sub acc-inst-id" title="Name dieser Verbindung im Panel">' + u + '</span>' : '') +
         '<span class="status ' + statusCls(a.status) + '">' + esc(a.status) + '</span>' +
+        (a.primary ? '<span class="primary-badge" title="Chat und Steuerung laufen standardmäßig über diesen">Primär</span>' : '') +
         (a.flaps >= 3
-          ? '<span class="flap-badge" title="Nur ein Hinweis – der Bot verbindet sich trotzdem immer weiter">⚠ ' +
-            a.flaps + '× kurz drin</span>'
+          ? '<span class="flap-badge" title="Nur ein Hinweis – der Bot verbindet sich trotzdem immer weiter">⚠ ' + a.flaps + '× kurz drin</span>'
           : '') +
-      '</div>' +
-      '<div class="account-controls-line"><div class="account-buttons">' +
+        '<span class="acc-spacer"></span>' +
         (running ? btn('stop', a.username, '■ Stopp', 'small stop') : btn('start', a.username, '▶ Start', 'small')) +
-        (a.primary ? '' : btn('primary', a.username, 'Primär', 'small ghost')) +
-        btn('autochat', a.username, 'Auto-Chat (' + (a.autochat || []).length + ')', 'small ghost') +
-        btn('schedule', a.username, a.schedule && a.schedule.enabled ? '⏱ Zeitplan an' : '⏱ Zeitplan', 'small ghost') +
-        btn('rename', a.username, '✎', 'icon-btn ghost', 'Umbenennen') +
-        btn('remove', a.username, '✕', 'icon-btn ghost', 'Entfernen') +
-      '</div></div>' +
-      '<div class="account-controls-line" style="margin-top:6px; flex-wrap:wrap;"><span class="sub">Server:</span>' + serverSelectHtml(a) + copyHtml(a) + '</div>' +
+      '</div>' +
+      '<div class="uptime-row"><div class="uptime-bar"><div class="uptime-fill" data-started="' + (a.startedAt || '') + '" style="width:0"></div></div>' +
+        '<span class="uptime-text" data-started="' + (a.startedAt || '') + '" data-reco="' + a.reconnects + '">–</span></div>' +
+      '<div class="acc-inst-tools">' +
+        btn('autochat', a.username, 'Auto-Text (' + (a.autochat || []).length + ')' + (mitZufall ? ' 🎲' : ''), 'small ghost') +
+        btn('schedule', a.username, a.schedule && a.schedule.enabled ? '⏱ ' + esc(a.schedule.start) + '–' + esc(a.schedule.stop) : '⏱ Zeitplan', 'small ghost') +
+        (a.primary ? '' : btn('primary', a.username, 'Primär', 'small ghost', 'Chat und Steuerung standardmäßig über diesen Account')) +
+        (a.canChangeServer && serverListCache.length > 1
+          ? '<label class="sub acc-move" title="Diesen Eintrag auf einen anderen Server verschieben">Server wechseln ' + serverSelectHtml(a) + '</label>'
+          : '') +
+        '<span class="acc-spacer"></span>' +
+        btn('remove', a.username, '✕', 'icon-btn ghost',
+          a.username === root ? 'Account entfernen' : 'Von ' + esc(a.serverName || a.server) + ' entfernen') +
+      '</div>' +
       '<div class="schedule-area" id="schedule-' + u + '" data-user="' + u + '" style="display:none">' +
         '<div class="sched-row">' +
           '<span class="sub">Online von</span>' +
@@ -6915,17 +6995,60 @@ async function stopAllAccounts() {
             : 'Kein Zeitplan – der Bot läuft, bis du ihn stoppst.') +
         '</div>' +
       '</div>' +
-      '<div class="uptime-row"><div class="uptime-bar"><div class="uptime-fill" data-started="' + (a.startedAt || '') + '" style="width:0"></div></div>' +
-        '<span class="uptime-text" data-started="' + (a.startedAt || '') + '" data-reco="' + a.reconnects + '">–</span></div>' +
       '<div class="autochat-area" id="autochat-' + u + '" data-user="' + u + '" style="display:none">' +
         '<div class="autochat-list">' + (list || '<div class="sub">Noch keine Einträge.</div>') + '</div>' +
         '<div class="autochat-add-row">' +
           '<input class="autochat-text-input" id="autochat-text-' + u + '" placeholder="Text oder /befehl" maxlength="200">' +
-          '<input class="autochat-delay-input" id="autochat-delay-' + u + '" type="number" min="0" placeholder="Sek.">' +
+          '<input class="autochat-delay-input" id="autochat-delay-' + u + '" type="number" min="0" placeholder="Sek." title="Wartezeit nach dem Join">' +
+          '<input class="autochat-delay-input ac-rand-input" id="autochat-rand-' + u + '" type="number" min="0" placeholder="± Zufall" title="Zufall in Sekunden (leer = genau)">' +
           btn('addchat', a.username, '+', 'small') +
-        '</div><div class="sub" style="margin-top:6px;">Wird nach dem Spawn mit dieser Verzögerung gesendet.</div>' +
+        '</div><div class="sub" style="margin-top:6px;">Wird nach dem Join gesendet. Mit <b>± Zufall</b> z. B. 30 s ± 10 → irgendwann zwischen 20 und 40 s, jedes Mal anders. Werte in der Liste kannst du direkt ändern.</div>' +
       '</div>' +
     '</div>';
+  }
+
+  // Ein Microsoft-Login mit allen Servern, auf denen er ist
+  function groupHtml(g) {
+    var root = g.root;
+    var zu = foldedAccs[root];
+    var r = esc(root);
+    var pills = g.items.map(function (a) {
+      return '<span class="srv-pill st-' + srvState(a) + '" title="' + esc(a.serverName || a.server) + ': ' + esc(a.status) + '">' +
+        esc(a.serverName || a.server) + '</span>';
+    }).join('');
+    var free = freeServersFor(g.items[0]);
+    var opts = free.map(function (s) { return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>'; }).join('');
+
+    return '<div class="account-row acc-group' + (zu ? ' acc-folded' : '') + '" data-row="' + r + '">' +
+      '<div class="account-name-line acc-head">' +
+        '<button class="acc-fold" data-fold-acc="' + r + '" title="' + (zu ? 'Aufklappen' : 'Einklappen') + '">' + (zu ? '▸' : '▾') + '</button>' +
+        '<strong class="acc-fold-name" data-fold-acc="' + r + '">' + r + '</strong>' +
+        '<span class="acc-pills">' + pills + '</span>' +
+        '<span class="acc-spacer"></span>' +
+        btn('rename', root, '✎', 'icon-btn ghost', 'Umbenennen') +
+      '</div>' +
+      g.items.map(function (a) { return instHtml(a, root); }).join('') +
+      (free.length
+        ? '<div class="acc-join"><span class="sub">＋ Auch auf anderem Server joinen:</span>' +
+            '<select class="copy-select" id="copy-' + r + '">' + opts + '</select>' +
+            btn('copy', root, 'Joinen', 'small ghost', 'Gleiche Microsoft-Anmeldung zusätzlich auf diesem Server starten') +
+          '</div>'
+        : '') +
+    '</div>';
+  }
+
+  // Haupt-Account + Kopien zusammenfassen (Reihenfolge wie geliefert)
+  function gruppieren(list) {
+    var map = {}, out = [];
+    list.forEach(function (a) {
+      var root = a.copyOf || a.username;
+      if (!map[root]) { map[root] = { root: root, items: [] }; out.push(map[root]); }
+      map[root].items.push(a);
+    });
+    out.forEach(function (g) {
+      g.items.sort(function (x, y) { return (x.username === g.root ? 0 : 1) - (y.username === g.root ? 0 : 1); });
+    });
+    return out;
   }
 
   // Eingeklappte Accounts (bleibt im Browser gespeichert)
@@ -6963,7 +7086,7 @@ async function stopAllAccounts() {
     });
 
     accountListEl.innerHTML = list.length
-      ? list.map(rowHtml).join('')
+      ? gruppieren(list).map(groupHtml).join('')
       : '<div class="sub">Noch keine Accounts.</div>';
 
     accountListEl.querySelectorAll('.autochat-area, .schedule-area').forEach(function (el) {
@@ -7476,6 +7599,18 @@ async function stopAllAccounts() {
   }
 
   accountListEl.addEventListener('change', function (e) {
+    var ed = e.target.closest('input[data-ac-edit]');
+    if (ed) {
+      var body = {};
+      body[ed.getAttribute('data-ac-edit')] = Math.max(0, parseInt(ed.value, 10) || 0);
+      fetch('/api/accounts/' + encodeURIComponent(ed.getAttribute('data-user')) + '/autochat/' + ed.getAttribute('data-idx'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (d && d.error) alert(d.error);
+        loadAccounts();
+      });
+      return;
+    }
     var sel = e.target.closest('select.server-select');
     if (!sel) return;
     var u = sel.getAttribute('data-user');
@@ -7826,6 +7961,13 @@ async function stopAllAccounts() {
   document.querySelectorAll('.card.admin-only').forEach(function (c) {
     if (vGrid && ME.admin) vGrid.appendChild(c); else c.remove();
   });
+  // Einrichtungs-Karten (Account hinzufügen usw.) gehoeren bei Admins in die
+  // Verwaltung - alle anderen behalten sie auf der Hauptseite
+  if (vGrid && ME.admin) {
+    [].slice.call(document.querySelectorAll('.card.verw-card')).reverse().forEach(function (c) {
+      vGrid.insertBefore(c, vGrid.firstChild);
+    });
+  }
 
   function drawerSetzen(offen, gross) {
     if (!drawer) return;
