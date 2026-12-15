@@ -359,6 +359,83 @@ const audit = createAudit({ dir: ACCOUNTS_DIR });
 // Echte Minecraft-Bilder (werden auf Knopfdruck von Mojang geladen, bleiben lokal)
 const { createTextureStore } = require('./textures');
 const textures = createTextureStore({ dir: path.join(ROOT_DIR, 'texture-cache') });
+
+// Kartenbilder (128x128 Farbnummern), pro Server + Karten-ID. Der Server schickt
+// sie nur fuer Karten, die ein Bot im Inventar hat - deshalb merken wir sie uns.
+const KARTEN_DIR = path.join(ACCOUNTS_DIR, 'karten');
+const karten = new Map();      // "server_id" -> { buf, timer }
+
+function kartenSchluessel(serverId, id) {
+  return String(serverId || 'default').replace(/[^A-Za-z0-9_-]/g, '') + '_' + Number(id);
+}
+
+function karteLaden(schluessel) {
+  if (karten.has(schluessel)) return karten.get(schluessel).buf;
+  try {
+    const buf = fs.readFileSync(path.join(KARTEN_DIR, schluessel + '.bin'));
+    if (buf.length === 16384) { karten.set(schluessel, { buf, timer: null }); return buf; }
+  } catch {}
+  return null;
+}
+
+function karteEmpfangen(serverId, p) {
+  if (!p || !Number.isInteger(p.itemDamage) || !p.columns || !p.data) return;
+  const schluessel = kartenSchluessel(serverId, p.itemDamage);
+  let eintrag = karten.get(schluessel);
+  if (!eintrag) {
+    const buf = karteLaden(schluessel) || Buffer.alloc(16384);
+    eintrag = karten.get(schluessel) || { buf, timer: null };
+    karten.set(schluessel, eintrag);
+  }
+  const cols = p.columns, rows = p.rows || 0, x0 = p.x || 0, y0 = p.y || 0;
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const zx = x0 + x, zy = y0 + y;
+      if (zx < 128 && zy < 128) eintrag.buf[zy * 128 + zx] = p.data[y * cols + x];
+    }
+  }
+  // gesammelt speichern
+  if (!eintrag.timer) {
+    eintrag.timer = setTimeout(() => {
+      eintrag.timer = null;
+      try {
+        fs.mkdirSync(KARTEN_DIR, { recursive: true });
+        fs.writeFileSync(path.join(KARTEN_DIR, schluessel + '.bin'), eintrag.buf);
+      } catch {}
+    }, 5000);
+    eintrag.timer.unref?.();
+  }
+}
+
+// Skins fuer Spielerkoepfe (von Mojang, einmal laden und merken)
+const SKIN_DIR = path.join(ACCOUNTS_DIR, 'skins');
+const skinLaeuft = new Map();
+
+async function skinHolen(hash) {
+  const datei = path.join(SKIN_DIR, hash + '.png');
+  if (fs.existsSync(datei)) return datei;
+  if (skinLaeuft.has(hash)) return skinLaeuft.get(hash);
+  const p = (async () => {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 8000);
+    try {
+      const r = await fetch('https://textures.minecraft.net/texture/' + hash, { signal: ctl.signal });
+      if (!r.ok) return null;
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length > 200000 || buf.readUInt32BE(0) !== 0x89504e47) return null; // nur PNG
+      fs.mkdirSync(SKIN_DIR, { recursive: true });
+      fs.writeFileSync(datei, buf);
+      return datei;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(t);
+      skinLaeuft.delete(hash);
+    }
+  })();
+  skinLaeuft.set(hash, p);
+  return p;
+}
 const ACCOUNTS_FILE = path.join(ACCOUNTS_DIR, 'accounts.json');
 const META_FILE = path.join(ACCOUNTS_DIR, 'panel-meta.json');
 const SERVERS_FILE = path.join(ACCOUNTS_DIR, 'servers.json');
@@ -1232,7 +1309,104 @@ function itemText(v) {
   try { return stripSection(componentText(v)); } catch { return ''; }
 }
 
-function itemInfo(bot, it, slot) {
+// ---------- Zusatzdaten fuer Vorschauen (Shulker-Inhalt, Karten, Koepfe) ----------
+
+function itemKomponente(it, typ) {
+  try { return it.componentMap ? it.componentMap.get(typ)?.data : undefined; } catch { return undefined; }
+}
+
+// Alte Versionen (vor 1.20.5) haben die Daten im NBT
+function itemNbtWert(it, ...pfad) {
+  try {
+    let n = it.nbt;
+    for (const k of pfad) {
+      if (!n) return undefined;
+      n = n.value !== undefined && n.type ? n.value : n;
+      n = n[k];
+    }
+    return n && n.type ? n.value : n;
+  } catch { return undefined; }
+}
+
+// Irgendwo im Objekt nach etwas suchen (Profil-Formate aendern sich je Version)
+function tiefSuchen(obj, test, tiefe = 0) {
+  if (!obj || typeof obj !== 'object' || tiefe > 5) return undefined;
+  if (test(obj)) return obj;
+  for (const v of Object.values(obj)) {
+    const r = tiefSuchen(v, test, tiefe + 1);
+    if (r !== undefined) return r;
+  }
+  return undefined;
+}
+
+// Kopf: Skin-Hash (echter Kopf) oder wenigstens der Spielername
+function kopfInfo(it) {
+  let prof = itemKomponente(it, 'profile');
+  if (prof === undefined) prof = itemNbtWert(it, 'SkullOwner');
+  if (!prof) return null;
+  if (typeof prof === 'string') return /^[A-Za-z0-9_]{2,16}$/.test(prof) ? { kopfName: prof } : null;
+  const tex = tiefSuchen(prof, o => String(o.name || o.Name || '').toLowerCase() === 'textures' && typeof (o.value || o.Value) === 'string');
+  if (tex) {
+    try {
+      const j = JSON.parse(Buffer.from(tex.value || tex.Value, 'base64').toString('utf8'));
+      const url = j && j.textures && j.textures.SKIN && j.textures.SKIN.url;
+      const hash = url ? String(url).split('/').pop() : '';
+      if (/^[0-9a-f]{20,80}$/i.test(hash)) return { kopf: hash.toLowerCase() };
+    } catch {}
+  }
+  const nameObj = tiefSuchen(prof, o => typeof (o.name || o.Name) === 'string' && /^[A-Za-z0-9_]{2,16}$/.test(o.name || o.Name));
+  return nameObj ? { kopfName: nameObj.name || nameObj.Name } : null;
+}
+
+function kartenId(it) {
+  const id = itemKomponente(it, 'map_id');
+  if (Number.isInteger(id)) return id;
+  const alt = itemNbtWert(it, 'map');
+  return Number.isInteger(alt) ? alt : null;
+}
+
+// Inhalt eines Shulkers/Bundles als Liste kurzer Items (mit Platz-Nummer)
+function behaelterInhalt(bot, it) {
+  const out = [];
+  const c = itemKomponente(it, 'container') || itemKomponente(it, 'bundle_contents');
+  if (c) {
+    const liste = Array.isArray(c) ? c : Array.isArray(c.contents) ? c.contents : [];
+    liste.forEach((raw, i) => {
+      if (!raw || !(raw.itemCount > 0 || raw.count > 0)) return;
+      let x = null;
+      try {
+        // Container-Eintraege sind rohe Netzwerk-Items -> wie im Inventar umwandeln
+        x = raw.name && raw.count ? raw : it.constructor.fromNotch(raw);
+      } catch {}
+      if (x) out.push(itemInfo(bot, x, raw.slot !== undefined ? raw.slot : i, true));
+    });
+    return out.filter(Boolean);
+  }
+  // Alte Versionen: BlockEntityTag.Items
+  const alt = itemNbtWert(it, 'BlockEntityTag', 'Items');
+  const items = alt && (alt.value || alt);
+  if (Array.isArray(items)) {
+    for (const e of items) {
+      const v = k => e[k] && e[k].value !== undefined ? e[k].value : e[k];
+      const id = String(v('id') || '').replace(/^minecraft:/, '');
+      if (id) out.push({ s: Number(v('Slot')) || out.length, id, name: id, c: Number(v('Count') || v('count')) || 1 });
+    }
+  }
+  return out;
+}
+
+function behaelterAnzahl(it) {
+  const c = itemKomponente(it, 'container') || itemKomponente(it, 'bundle_contents');
+  if (c) {
+    const liste = Array.isArray(c) ? c : Array.isArray(c.contents) ? c.contents : [];
+    return liste.filter(r => r && (r.itemCount > 0 || r.count > 0)).length;
+  }
+  const alt = itemNbtWert(it, 'BlockEntityTag', 'Items');
+  const items = alt && (alt.value || alt);
+  return Array.isArray(items) ? items.length : 0;
+}
+
+function itemInfo(bot, it, slot, innen) {
   if (!it) return null;
   let dur = null;
   try {
@@ -1250,7 +1424,7 @@ function itemInfo(bot, it, slot) {
     const l = it.customLore;
     if (Array.isArray(l)) lore = l.map(itemText).filter(Boolean).slice(0, 12);
   } catch {}
-  return {
+  const info = {
     s: slot,
     id: it.name,
     name: name || it.displayName || it.name,
@@ -1260,6 +1434,21 @@ function itemInfo(bot, it, slot) {
     d: dur == null ? null : Math.round(dur * 1000) / 1000,
     lore: lore.map(x => x.slice(0, 120))
   };
+
+  // Vorschau-Daten nur bei den Items, die sie brauchen (haelt die Daten klein)
+  try {
+    if (/shulker_box$|bundle$/.test(it.name) && !innen) {
+      const n = behaelterAnzahl(it);
+      if (n) info.inh = n; // Inhalt selbst holt der Browser erst beim Drueberfahren
+    }
+    if (it.name === 'filled_map') {
+      const id = kartenId(it);
+      if (id !== null) info.karte = id;
+    }
+    if (it.name === 'player_head') Object.assign(info, kopfInfo(it) || {});
+  } catch {}
+
+  return info;
 }
 
 function windowTitle(title) {
@@ -1418,7 +1607,114 @@ function sendMinecraftChat(text, serverId) {
 // im Panel pro Server getrennt angezeigt werden kann.
 // motd: dieselbe Zeile mit §-Formatierung (Rangfarben) - optional, leer wenn
 // die Nachricht keine Formatierung hat oder prismarine-chat sie nicht liefert.
-function addChatLine(botName, text, motd = '') {
+// ---------- Chat-Popups (Hover/Klick wie in Minecraft) ----------
+// Zerlegt eine Chatnachricht in Stuecke mit eigenem Popup oder Klick-Befehl.
+// Ergebnis nur, wenn wirklich etwas dabei ist - sonst bleibt die Zeile wie bisher.
+
+function chatEreignis(node, alt, neu) {
+  const e = node[alt] || (node.json && (node.json[alt] || node.json[neu]));
+  return e && typeof e === 'object' && typeof e.action === 'string' ? e : null;
+}
+
+function chatKomponenteZuMotd(Klasse, wert, max = 800) {
+  try {
+    if (wert === undefined || wert === null) return '';
+    if (typeof wert === 'string') {
+      // manchmal als JSON-Text verpackt
+      if (/^\s*[[{"]/.test(wert)) { try { wert = JSON.parse(wert); } catch {} }
+    }
+    if (Array.isArray(wert)) wert = { text: '', extra: wert };
+    if (typeof wert === 'string' || typeof wert === 'number') wert = { text: String(wert) };
+    return String(new Klasse(wert).toMotd()).slice(0, max);
+  } catch {
+    return '';
+  }
+}
+
+function chatHoverDaten(Klasse, h) {
+  const a = h.action;
+  if (a === 'show_text') {
+    const m = chatKomponenteZuMotd(Klasse, h.contents !== undefined ? h.contents : h.value);
+    return m ? { m } : null;
+  }
+  if (a === 'show_item') {
+    const it = h.contents && typeof h.contents === 'object' ? h.contents : h;
+    const id = String(it.id || '').replace(/^minecraft:/, '');
+    if (!id) return null;
+    const comps = it.components || {};
+    const komp = k => comps['minecraft:' + k] !== undefined ? comps['minecraft:' + k] : comps[k];
+    const name = chatKomponenteZuMotd(Klasse, komp('custom_name') || komp('item_name'), 120);
+    const loreRoh = komp('lore');
+    const lore = Array.isArray(loreRoh) ? loreRoh.slice(0, 12).map(l => chatKomponenteZuMotd(Klasse, l, 160)) : [];
+    const ench = komp('enchantments');
+    return { i: { id, c: Number(it.count || it.Count) || 1, n: name, lore, e: !!(ench && Object.keys(ench.levels || ench).length) } };
+  }
+  if (a === 'show_entity') {
+    const en = h.contents && typeof h.contents === 'object' ? h.contents : h;
+    const name = chatKomponenteZuMotd(Klasse, en.name, 120);
+    const typ = String(en.type || en.id || '').replace(/^minecraft:/, '');
+    return name || typ ? { m: (name || typ) + (typ ? '\n\u00a77' + typ : '') } : null;
+  }
+  return null;
+}
+
+function chatKlickDaten(k) {
+  const a = k.action;
+  const v = k.value !== undefined ? k.value : k.command !== undefined ? k.command : k.url !== undefined ? k.url : k.page;
+  if (v === undefined || v === null) return null;
+  if (!['run_command', 'suggest_command', 'open_url', 'copy_to_clipboard'].includes(a)) return null;
+  const wert = String(v).slice(0, 256);
+  if (a === 'open_url' && !/^https?:\/\//i.test(wert)) return null;
+  return { a, v: wert };
+}
+
+function chatSegmente(msg) {
+  if (!msg || typeof msg.toMotd !== 'function') return null;
+  const Klasse = msg.constructor;
+  const seg = [], hov = [], klick = [];
+  const hovIdx = new Map(), klickIdx = new Map();
+  let gefunden = false;
+
+  const index = (daten, liste, map) => {
+    if (!daten) return -1;
+    const key = JSON.stringify(daten);
+    if (map.has(key)) return map.get(key);
+    if (liste.length >= 12) return -1;
+    liste.push(daten);
+    map.set(key, liste.length - 1);
+    return liste.length - 1;
+  };
+
+  function walk(node, parent, h, k, tiefe) {
+    if (!node || tiefe > 12 || seg.length > 80) return;
+    const eigenH = chatEreignis(node, 'hoverEvent', 'hover_event');
+    const eigenK = chatEreignis(node, 'clickEvent', 'click_event');
+    const hi = eigenH ? index(chatHoverDaten(Klasse, eigenH), hov, hovIdx) : h;
+    const ki = eigenK ? index(chatKlickDaten(eigenK), klick, klickIdx) : k;
+    if (hi >= 0 || ki >= 0) gefunden = true;
+
+    // Nur der eigene Text dieses Bausteins (ohne Kinder), mit geerbter Formatierung
+    const kinder = node.extra;
+    node.extra = undefined;
+    let eigen = '';
+    try { eigen = String(node.toMotd(undefined, parent || {}, 0)); } catch {}
+    node.extra = kinder;
+
+    if (eigen) {
+      const letzte = seg[seg.length - 1];
+      if (letzte && letzte[1] === hi && letzte[2] === ki) letzte[0] += eigen;
+      else seg.push([eigen, hi, ki]);
+    }
+    if (Array.isArray(kinder)) for (const c of kinder) walk(c, node, hi, ki, tiefe + 1);
+  }
+
+  try { walk(msg, null, -1, -1, 0); } catch { return null; }
+  if (!gefunden) return null;
+  for (const s of seg) s[0] = s[0].replace(/[\r\n]+/g, ' ').slice(0, 600);
+  return { seg: seg.slice(0, 60), hov, klick };
+}
+
+function addChatLine(botName, text, motd = '', extras = null) {
   const now = Date.now();
   const acc = getAccount(botName);
   const srv = getServer(acc ? acc.server : undefined);
@@ -1459,6 +1755,13 @@ function addChatLine(botName, text, motd = '') {
   // doppelt dieselbe Zeichenkette in jedem Verlaufseintrag.
   if (motd && motd.includes('\u00a7')) line.motd = motd;
 
+  // Popups/Klick-Befehle wie in Minecraft (nur wenn vorhanden)
+  if (extras && extras.seg && extras.seg.length) {
+    line.seg = extras.seg;
+    if (extras.hov.length) line.hov = extras.hov;
+    if (extras.klick.length) line.klick = extras.klick;
+  }
+
   chatHistory.push(line);
   if (chatHistory.length > 500) chatHistory.shift();
 
@@ -1493,6 +1796,11 @@ function attachPanelHooks(name, bot, runtime) {
   // Beim Trennen sieht man damit sofort, ob der Server aufgehoert hat zu senden
   // (dann liegt es nicht am Panel) oder ob die Pakete bis zuletzt ankamen.
   try {
+    // Kartenbilder mitschneiden (fuer die Vorschau im Inventar)
+    bot._client?.on('map', p => {
+      try { karteEmpfangen(getAccount(name)?.server, p); } catch {}
+    });
+
     bot._client?.on('keep_alive', () => {
       runtime.lastKeepAlive = Date.now();
       runtime.keepAlives = (runtime.keepAlives || 0) + 1;
@@ -1551,7 +1859,10 @@ function attachPanelHooks(name, bot, runtime) {
     }
     if (ausblenden) return;
 
-    addChatLine(name, text, motd);
+    let extras = null;
+    try { extras = chatSegmente(jsonMsg); } catch {}
+
+    addChatLine(name, text, motd, extras);
   });
 
   // Auto-Chat: Nachrichten/Befehle nach dem Spawn mit Verzoegerung
@@ -2490,7 +2801,23 @@ async function setupDiscord() {
   discord.once(Events.ClientReady, async client => {
     console.log(`[DISCORD] Eingeloggt als ${client.user.tag}`);
 
-    if (!DISCORD_CLIENT_ID) DISCORD_CLIENT_ID = client.user.id;
+    // Andere Discord-App (z.B. Panel-Kopie bei einem Freund): die fest eingetragenen IDs
+    // gehören zu einem fremden Discord -> eigene App-ID nehmen und Server/Kanäle selbst suchen
+    if (!process.env.DISCORD_CLIENT_ID && DISCORD_CLIENT_ID !== client.user.id) DISCORD_CLIENT_ID = client.user.id;
+    if (DISCORD_GUILD_ID && !process.env.DISCORD_GUILD_ID) {
+      const guilds = await client.guilds.fetch().catch(() => null);
+      if (guilds && !guilds.has(DISCORD_GUILD_ID)) {
+        console.log('[DISCORD] Bot ist nicht auf dem voreingestellten Discord-Server – suche Server und Kanäle automatisch.');
+        DISCORD_GUILD_ID = '';
+        // Kanäle, auf die dieser Bot keinen Zugriff hat, neu suchen lassen
+        for (const k of Object.keys(DISCORD_CHANNELS)) {
+          const id = DISCORD_CHANNELS[k];
+          if (!id) continue;
+          const da = await client.channels.fetch(id).then(c => !!c).catch(() => false);
+          if (!da) DISCORD_CHANNELS[k] = '';
+        }
+      }
+    }
     await discordKanaeleEinrichten(client);
 
     for (const [key, id] of Object.entries(DISCORD_CHANNELS)) {
@@ -3190,7 +3517,7 @@ const protokollGedrosselt = new Map();
 
 app.use((req, res, next) => {
   if (!req.user || req.method === 'GET' || !req.path.startsWith('/api/')) return next();
-  if (/^\/api\/(users|login|logout|setup)/.test(req.path)) return next(); // eigene Eintraege
+  if (/^\/api\/(users|login|logout|setup|me\/ui)/.test(req.path)) return next(); // eigene Eintraege / Ansicht
 
   const key = `${req.method} ${req.path}`;
   let action = null, wer = '';
@@ -3304,6 +3631,50 @@ app.post('/api/logout', (req, res) => {
   if (user) protokoll(req, 'Logout', '');
   removeSession(sidOf(req));
   res.setHeader('Set-Cookie', cookieHeader('', 0));
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------
+// Ansicht pro Benutzer (eingeklappte Karten, Anordnung, Farbschema ...)
+// wird auf dem Server gespeichert -> PC, iPad und Handy sehen gleich aus
+// ------------------------------------------------------------
+const UI_PREFS_FILE = path.join(ACCOUNTS_DIR, 'ui-prefs.json');
+const UI_KEYS = new Set([
+  'afk-manager-theme', 'afk-manager-font', 'foldedCards', 'foldedAccounts', 'panelLayout2',
+  'verwDrawer', 'mcColors', 'petAnimal', 'crBot'
+]);
+let uiPrefs = {};
+try {
+  const raw = JSON.parse(fs.readFileSync(UI_PREFS_FILE, 'utf8'));
+  if (raw && typeof raw === 'object') uiPrefs = raw;
+} catch {}
+let uiSaveTimer = null;
+function uiPrefsSpeichern() {
+  if (uiSaveTimer) return;
+  uiSaveTimer = setTimeout(() => {
+    uiSaveTimer = null;
+    try {
+      const tmp = UI_PREFS_FILE + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(uiPrefs), { mode: 0o600 });
+      fs.renameSync(tmp, UI_PREFS_FILE);
+    } catch (err) {
+      console.warn('[UI] Ansicht konnte nicht gespeichert werden:', err.message);
+    }
+  }, 1000);
+}
+
+app.post('/api/me/ui', requireAuth, (req, res) => {
+  const u = sessionUser(sidOf(req));
+  if (!u) return res.status(401).json({ error: 'Nicht angemeldet.' });
+  const set = req.body && typeof req.body.set === 'object' && req.body.set ? req.body.set : {};
+  const mine = uiPrefs[u.id] && typeof uiPrefs[u.id] === 'object' ? uiPrefs[u.id] : {};
+  for (const [k, v] of Object.entries(set).slice(0, 30)) {
+    if (!UI_KEYS.has(k)) continue;
+    if (v === null) delete mine[k];
+    else if (typeof v === 'string' && v.length <= 30000) mine[k] = v;
+  }
+  uiPrefs[u.id] = mine;
+  uiPrefsSpeichern();
   res.json({ ok: true });
 });
 
@@ -4069,6 +4440,39 @@ const hInvClick = async (req, res) => {
   broadcast('bot:inv', { name: rt.name });
 };
 app.post('/api/inv/:name', requireAuth, hInvClick);
+
+// Inhalt eines Shulkers/Bundles in einem Slot (erst beim Drueberfahren geholt)
+app.get('/api/inv/:name/inhalt/:slot', requireAuth, (req, res) => {
+  const rt = onlineRuntime(String(req.params.name || ''));
+  const bot = rt && liveBot(rt);
+  if (!bot) return res.status(409).json({ error: 'Nicht online.' });
+  const slot = Number(req.params.slot);
+  const fenster = req.query.w === '1' && bot.currentWindow ? bot.currentWindow : bot.inventory;
+  const it = Number.isInteger(slot) && fenster && fenster.slots ? fenster.slots[slot] : null;
+  if (!it) return res.json({ ok: true, inh: [] });
+  res.json({ ok: true, inh: behaelterInhalt(bot, it).slice(0, 64) });
+});
+
+// Kartenbild: 16384 Farbnummern (128x128)
+app.get('/api/karte/:server/:id', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 0) return res.status(400).end();
+  const buf = karteLaden(kartenSchluessel(req.params.server, id));
+  if (!buf) return res.status(404).json({ error: 'Kartenbild unbekannt.' });
+  res.setHeader('Cache-Control', 'private, max-age=30');
+  res.type('application/octet-stream').send(buf);
+});
+
+// Skin fuer einen Spielerkopf
+app.get('/skin/:hash.png', async (req, res) => {
+  if (!validSession(sidOf(req))) return res.status(401).end();
+  const hash = String(req.params.hash || '').toLowerCase();
+  if (!/^[0-9a-f]{20,80}$/.test(hash)) return res.status(400).end();
+  const datei = await skinHolen(hash);
+  if (!datei) return res.status(404).end();
+  res.setHeader('Cache-Control', 'private, max-age=604800');
+  res.type('png').sendFile(datei);
+});
 
 // Offenes Fenster schliessen (Items aus dem Crafting-Feld wandern zurueck ins Inventar)
 const hInvClose = (req, res) => {
@@ -5579,7 +5983,8 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .dash-size-box input { width: 90px; margin: 0; padding: 0; accent-color: var(--accent); }
   .dash-size-box b { min-width: 34px; color: var(--text-main); font-weight: 600; }
   .dash > .card.dash-measure { height: auto !important; align-self: start !important; overflow: visible !important; }
-  .dash.dash-mobil { display: flex; flex-direction: column; }
+  .dash.dash-mobil { display: flex; flex-direction: column; align-items: stretch; }
+  .dash.dash-mobil > .card { width: auto; max-width: 100%; }
   .dash.dash-mobil > .card { height: auto !important; }
   .dash-item.dash-dragging { z-index: 30; box-shadow: 0 0 0 2px var(--accent), 0 18px 50px rgba(0,0,0,.45); opacity: .95; }
   body.dash-dragging-body { user-select: none; cursor: grabbing; }
@@ -5914,6 +6319,27 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .mc-ico { display: block; width: 72%; height: 72%; position: relative; }
   .mc-ico svg { width: 100%; height: 100%; display: block; }
   .mc-ico img.mc-tex + svg { display: none; }
+  img.mc-kopf { object-fit: contain; }
+  .chat-hov { border-bottom: 1px dotted rgba(255,255,255,.35); cursor: help; }
+  .chat-hov.chat-klick { cursor: pointer; border-bottom-style: dashed; }
+  .chat-hov:hover { background: rgba(255,255,255,.07); border-radius: 3px; }
+  .chat-tip { position: fixed; z-index: 60; display: none; pointer-events: none; max-width: min(360px, calc(100vw - 16px));
+    background: #1a0f24; border: 2px solid #3b1d6b; border-radius: 6px; padding: 6px 9px; color: #fff;
+    font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.45; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+  .chat-tip.fest { pointer-events: auto; }
+  .chat-tip-text { white-space: pre-wrap; word-break: break-word; }
+  .chat-tip .sub { color: #aaa; font-size: 11px; }
+  .chat-tip-akt { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.12); word-break: break-all; }
+  .chat-tip-akt code { color: #ffe08a; font-size: 11.5px; }
+  .chat-tip-akt .small, .chat-tip-akt a.small { margin-top: 6px; display: inline-block; text-decoration: none; }
+  .mc-tip-inh { margin-top: 6px; }
+  .mc-mini-grid { display: grid; grid-template-columns: repeat(9, 22px); gap: 2px; }
+  .mc-mini-grid .mc-slot.mc-mini { width: 22px; height: 22px; min-width: 0; padding: 0; border-width: 1px; }
+  .mc-mini-grid .mc-slot.mc-mini .mc-n { font-size: 9px; right: 1px; bottom: 0; }
+  .mc-mini-grid .mc-slot.mc-mini .mc-dur { display: none; }
+  .mc-tip-karte { margin-top: 6px; }
+  .mc-tip-karte canvas { width: 192px; height: 192px; image-rendering: pixelated; display: block; border: 2px solid #3b1d6b; border-radius: 4px; background: #d8c8a0; }
+  .mc-tip.mc-tip-fest { pointer-events: auto; }
   img.mc-tex { width: 100%; height: 100%; display: block; object-fit: cover; object-position: top; image-rendering: pixelated; pointer-events: none; }
   .mc-cursor .mc-ico { width: 100%; height: 100%; }
   .mc-cursor .mc-n { position: absolute; right: -2px; bottom: -3px; font-size: 12px; font-weight: 700; color: #fff; text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000; }
@@ -7293,8 +7719,48 @@ async function stopAllAccounts() {
     return 'hsl(' + h + ',35%,55%)';
   }
 
+  // ---------- Echte Spielerköpfe ----------
+  var kopfCache = {}, kopfLaeuft = {}, kopfKaputt = {};
+  var LEER_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  function kopfLaden(hash) {
+    if (kopfLaeuft[hash] || kopfCache[hash] || kopfKaputt[hash]) return;
+    kopfLaeuft[hash] = true;
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var c = document.createElement('canvas');
+        c.width = 32; c.height = 32;
+        var x = c.getContext('2d');
+        x.imageSmoothingEnabled = false;
+        x.drawImage(img, 8, 8, 8, 8, 0, 0, 32, 32);   // Gesicht
+        x.drawImage(img, 40, 8, 8, 8, 0, 0, 32, 32);  // Hut-Ebene darüber
+        kopfCache[hash] = c.toDataURL();
+      } catch (e) { kopfKaputt[hash] = true; }
+      kopfLaeuft[hash] = false;
+      document.querySelectorAll('img[data-kopf="' + hash + '"]').forEach(function (i) {
+        if (kopfCache[hash]) i.src = kopfCache[hash]; else i.remove();
+      });
+    };
+    img.onerror = function () {
+      kopfLaeuft[hash] = false; kopfKaputt[hash] = true;
+      document.querySelectorAll('img[data-kopf="' + hash + '"]').forEach(function (i) { i.remove(); });
+    };
+    img.src = '/skin/' + hash + '.png';
+  }
+
   // Einfache Symbole je Item-Art (16x16)
   function mcIcon(it) {
+    if (it.id === 'player_head' && (it.kopf || it.kopfName) && !it.ohneKopf) {
+      var basis = mcIcon({ id: it.id, b: it.b, ohneKopf: true });
+      var svgTeil = basis.indexOf('<svg') >= 0 ? basis.slice(basis.indexOf('<svg')).replace(/<\/span>$/, '') : basis;
+      if (it.kopf && /^[0-9a-f]{20,80}$/.test(it.kopf) && !kopfKaputt[it.kopf]) {
+        if (!kopfCache[it.kopf]) kopfLaden(it.kopf);
+        return '<span class="mc-ico"><img class="mc-tex mc-kopf" data-kopf="' + it.kopf + '" src="' + (kopfCache[it.kopf] || LEER_GIF) + '" alt="" draggable="false">' + svgTeil + '</span>';
+      }
+      if (it.kopfName && /^[A-Za-z0-9_]{2,16}$/.test(it.kopfName)) {
+        return '<span class="mc-ico"><img class="mc-tex mc-kopf" src="https://mc-heads.net/avatar/' + it.kopfName + '/32" alt="" draggable="false" onerror="this.remove()">' + svgTeil + '</span>';
+      }
+    }
     var id = it.id, f = matFarbe(id), o = 'rgba(0,0,0,.45)';
     var P = function (d, fill) { return '<path d="' + d + '" fill="' + (fill || f) + '" stroke="' + o + '" stroke-width=".6" stroke-linejoin="round"/>'; };
     var stick = '<path d="M3 14L9 8" stroke="#8b5a2b" stroke-width="1.8" stroke-linecap="round"/>';
@@ -7354,7 +7820,8 @@ async function stopAllAccounts() {
     }
     return '<div class="mc-slot' + (extraCls || '') + (it.e ? ' mc-ench' : '') + '" data-tip="' + esc(it.name) + '" data-c="' + it.c + '"' +
       (it.d != null ? ' data-d="' + Math.round(it.d * 100) + '"' : '') + (it.e ? ' data-e="1"' : '') +
-      (it.lore && it.lore.length ? ' data-lore="' + esc(it.lore.join('\n')) + '"' : '') + attr + '>' +
+      (it.lore && it.lore.length ? ' data-lore="' + esc(it.lore.join('\n')) + '"' : '') +
+      (it.inh ? ' data-inh="' + it.inh + '"' : '') + (it.karte != null ? ' data-karte="' + it.karte + '"' : '') + attr + '>' +
       mcIcon(it) + (it.c > 1 ? '<span class="mc-n">' + it.c + '</span>' : '') + dur + '</div>';
   }
 
@@ -7482,11 +7949,32 @@ async function stopAllAccounts() {
     invState.shift = e.shiftKey;
     // Ziehen nur, wenn vorher nichts auf der Maus war (sonst wird gerade abgelegt)
     invState.dragOk = !(invState.d && invState.d.cursor);
-    if (mcTip) mcTip.style.display = 'none';
+    tipWeg();
+
+    // Am Handy: kurz tippen = klicken, lange drücken = Vorschau (Inhalt, Karte ...)
+    if (e.pointerType === 'touch') {
+      var px = e.clientX, py = e.clientY;
+      invState.warteKlick = { slot: slot, btn: btn };
+      clearTimeout(invState.langTimer);
+      invState.langTimer = setTimeout(function () {
+        if (!invState.warteKlick || invState.warteKlick.slot !== slot) return;
+        invState.warteKlick = null;
+        invState.from = null;
+        if (el.hasAttribute('data-tip')) tipZeigen(el, px, py, true);
+      }, 450);
+      return;
+    }
     invKlick(slot, btn, e.shiftKey ? 1 : 0);
   });
 
   document.addEventListener('pointerup', function (e) {
+    if (invState.warteKlick) {
+      // kurz getippt -> der aufgeschobene Klick
+      clearTimeout(invState.langTimer);
+      var wk = invState.warteKlick;
+      invState.warteKlick = null;
+      invKlick(wk.slot, wk.btn, 0);
+    }
     if (invState.from === null) return;
     var from = invState.from;
     invState.from = null;
@@ -7498,21 +7986,133 @@ async function stopAllAccounts() {
     if (ziel && Number(ziel.getAttribute('data-slot')) !== from) invKlick(Number(ziel.getAttribute('data-slot')), invState.btn, 0);
   });
 
-  invItems.addEventListener('mousemove', function (e) {
-    var slot = e.target.closest('.mc-slot[data-tip]');
-    var tip = mcTipEl();
-    if (!slot) { tip.style.display = 'none'; return; }
-    tip.innerHTML = (slot.getAttribute('data-e') ? '<span style="color:#7fd4ff">' : '<span>') + esc(slot.getAttribute('data-tip')) + '</span>' +
+  // ---------- Vorschau (Tooltip) mit Shulker-Inhalt und Kartenbild ----------
+  var tipSlotEl = null, tipFest = false;
+  var inhaltCache = {}, kartenCache = {};
+
+  // Farben der Minecraft-Karten (Grundfarbe x 4 Helligkeiten)
+  var KARTEN_FARBEN = [0,0x7FB238,0xF7E9A3,0xC7C7C7,0xFF0000,0xA0A0FF,0xA7A7A7,0x007C00,0xFFFFFF,0xA4A8B8,0x976D4D,0x707070,0x4040FF,0x8F7748,0xFFFCF5,
+    0xD87F33,0xB24CD8,0x6699D8,0xE5E533,0x7FCC19,0xF27FA5,0x4C4C4C,0x999999,0x4C7F99,0x7F3FB2,0x334CB2,0x664C33,0x667F33,0x993333,0x191919,0xFAEE4D,
+    0x5CDBD5,0x4A80FF,0x00D93A,0x815631,0x700200,0xD1B1A1,0x9F5224,0x95576C,0x706C8A,0xBA8524,0x677535,0xA04D4E,0x392923,0x876B62,0x575C5C,0x7A4958,
+    0x4C3E5C,0x4C3223,0x4C522A,0x8E3C2E,0x251610,0xBD3031,0x943F61,0x5C191D,0x167E86,0x3A8E8C,0x562C3E,0x14B485,0x646464,0xD8AF93,0x7FA796];
+  var KARTEN_HELL = [180, 220, 255, 135];
+
+  function karteZeichnen(canvas, buf) {
+    var x = canvas.getContext('2d'), bild = x.createImageData(128, 128), d = bild.data;
+    for (var i = 0; i < 16384; i++) {
+      var v = buf[i], basis = v >> 2, h = KARTEN_HELL[v & 3], rgb = KARTEN_FARBEN[basis];
+      if (!basis || rgb === undefined) { d[i * 4 + 3] = 0; continue; }
+      d[i * 4] = ((rgb >> 16) & 255) * h / 255;
+      d[i * 4 + 1] = ((rgb >> 8) & 255) * h / 255;
+      d[i * 4 + 2] = (rgb & 255) * h / 255;
+      d[i * 4 + 3] = 255;
+    }
+    x.putImageData(bild, 0, 0);
+  }
+
+  function tipText(slot) {
+    return (slot.getAttribute('data-e') ? '<span style="color:#7fd4ff">' : '<span>') + esc(slot.getAttribute('data-tip')) + '</span>' +
       (Number(slot.getAttribute('data-c')) > 1 ? ' <span class="sub">×' + slot.getAttribute('data-c') + '</span>' : '') +
       (slot.getAttribute('data-e') ? '<br><span class="sub">verzaubert</span>' : '') +
       (slot.getAttribute('data-d') ? '<br><span class="sub">Haltbarkeit ' + slot.getAttribute('data-d') + ' %</span>' : '') +
-      (slot.getAttribute('data-lore') ? '<div class="mc-lore">' + esc(slot.getAttribute('data-lore')).replace(/\n/g, '<br>') + '</div>' : '');
-    tip.style.display = 'block';
-    var x = Math.min(window.innerWidth - tip.offsetWidth - 8, e.clientX + 14);
-    tip.style.left = x + 'px';
-    tip.style.top = (e.clientY - tip.offsetHeight - 10) + 'px';
+      (slot.getAttribute('data-lore') ? '<div class="mc-lore">' + esc(slot.getAttribute('data-lore')).replace(/\n/g, '<br>') + '</div>' : '') +
+      (slot.getAttribute('data-inh') ? '<div class="mc-tip-inh"><span class="sub">Inhalt wird geladen …</span></div>' : '') +
+      (slot.getAttribute('data-karte') ? '<div class="mc-tip-karte"><canvas width="128" height="128"></canvas><div class="sub">Karte #' + esc(slot.getAttribute('data-karte')) + '</div></div>' : '');
+  }
+
+  function tipPosition(tip, x, y) {
+    var links = Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 8, x + 14));
+    var oben = y - tip.offsetHeight - 10;
+    if (oben < 8) oben = Math.min(window.innerHeight - tip.offsetHeight - 8, y + 18);
+    tip.style.left = links + 'px';
+    tip.style.top = Math.max(8, oben) + 'px';
+  }
+
+  function tipNachladen(slot, tip, x, y) {
+    var a = selectedControlAccount();
+    if (!a) return;
+    var imFenster = !!(invState.d && invState.d.win);
+    var nr = slot.getAttribute('data-slot');
+
+    var inhBox = tip.querySelector('.mc-tip-inh');
+    if (inhBox && nr !== null) {
+      var key = a.username + '|' + (imFenster ? 'w' : 'i') + '|' + nr + '|' + slot.getAttribute('data-tip') + '|' + slot.getAttribute('data-inh');
+      var zeigen = function (liste) {
+        if (tipSlotEl !== slot) return;
+        var max = 27;
+        liste.forEach(function (it) { if (it.s + 1 > max) max = it.s + 1; });
+        max = Math.min(64, Math.ceil(max / 9) * 9);
+        var nach = {};
+        liste.forEach(function (it) { nach[it.s] = it; });
+        var html = '<div class="mc-mini-grid">';
+        for (var i = 0; i < max; i++) html += mcSlotHtml(nach[i] || null, ' mc-mini');
+        inhBox.innerHTML = html + '</div>';
+        tipPosition(tip, x, y);
+      };
+      var c = inhaltCache[key];
+      if (c && Date.now() - c.t < 5000) zeigen(c.liste);
+      else {
+        fetch('/api/inv/' + encodeURIComponent(a.username) + '/inhalt/' + nr + (imFenster ? '?w=1' : ''))
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            var liste = (d && d.inh) || [];
+            inhaltCache[key] = { t: Date.now(), liste: liste };
+            zeigen(liste);
+          }).catch(function () { if (tipSlotEl === slot) inhBox.innerHTML = '<span class="sub">Inhalt nicht verfügbar.</span>'; });
+      }
+    }
+
+    var kBox = tip.querySelector('.mc-tip-karte');
+    if (kBox) {
+      var kKey = (a.server || 'default') + '/' + slot.getAttribute('data-karte');
+      var malen = function (buf) {
+        if (tipSlotEl !== slot) return;
+        if (!buf) {
+          kBox.innerHTML = '<div class="sub">Kartenbild noch nicht da – der Bot muss die Karte<br>einmal selbst im Inventar haben.</div>';
+        } else karteZeichnen(kBox.querySelector('canvas'), buf);
+        tipPosition(tip, x, y);
+      };
+      var kc = kartenCache[kKey];
+      if (kc && Date.now() - kc.t < 30000) malen(kc.buf);
+      else {
+        fetch('/api/karte/' + kKey).then(function (r) { return r.ok ? r.arrayBuffer() : null; }).then(function (ab) {
+          var buf = ab && ab.byteLength === 16384 ? new Uint8Array(ab) : null;
+          kartenCache[kKey] = { t: Date.now(), buf: buf };
+          malen(buf);
+        }).catch(function () { malen(null); });
+      }
+    }
+  }
+
+  function tipZeigen(slot, x, y, fest) {
+    var tip = mcTipEl();
+    if (tipSlotEl !== slot) {
+      tipSlotEl = slot;
+      tip.innerHTML = tipText(slot);
+      tip.style.display = 'block';
+      tipPosition(tip, x, y);
+      tipNachladen(slot, tip, x, y);
+    } else tipPosition(tip, x, y);
+    tipFest = !!fest;
+    tip.classList.toggle('mc-tip-fest', tipFest);
+  }
+
+  function tipWeg() {
+    tipSlotEl = null; tipFest = false;
+    if (mcTip) { mcTip.style.display = 'none'; mcTip.classList.remove('mc-tip-fest'); }
+  }
+
+  invItems.addEventListener('mousemove', function (e) {
+    if (tipFest) return;
+    var slot = e.target.closest('.mc-slot[data-tip]');
+    if (!slot) { tipWeg(); return; }
+    tipZeigen(slot, e.clientX, e.clientY, false);
   });
-  invItems.addEventListener('mouseleave', function () { if (mcTip) mcTip.style.display = 'none'; });
+  invItems.addEventListener('mouseleave', function () { if (!tipFest) tipWeg(); });
+  // Handy: Vorschau schließt beim nächsten Tippen irgendwo
+  document.addEventListener('pointerdown', function (e) {
+    if (tipFest && !e.target.closest('.mc-tip')) setTimeout(tipWeg, 0);
+  }, true);
 
   var detailsPending = false;
 
@@ -7851,11 +8451,162 @@ async function stopAllAccounts() {
 
     // Mit Farben, sofern der Server welche geschickt hat und sie nicht
     // abgeschaltet wurden - sonst schlichter Text wie bisher.
-    if (farbenAn && l.motd) d.appendChild(motdNodes(l.motd));
+    // Stellen mit Popup/Klick-Befehl (wie in Minecraft) bekommen einen eigenen Rahmen.
+    if (l.seg && l.seg.length) {
+      d._line = l;
+      l.seg.forEach(function (sg) {
+        var inhalt = farbenAn ? motdNodes(sg[0]) : document.createTextNode(sg[0].replace(/§(#[0-9a-fA-F]{6}|.)/g, ''));
+        if (sg[1] >= 0 || sg[2] >= 0) {
+          var sp = document.createElement('span');
+          sp.className = 'chat-hov' + (sg[2] >= 0 ? ' chat-klick' : '');
+          sp.setAttribute('data-h', sg[1]);
+          sp.setAttribute('data-k', sg[2]);
+          sp.appendChild(inhalt);
+          d.appendChild(sp);
+        } else d.appendChild(inhalt);
+      });
+    } else if (farbenAn && l.motd) d.appendChild(motdNodes(l.motd));
     else d.appendChild(document.createTextNode(l.text));
 
     return d;
   }
+
+  // ---------- Chat-Popups ----------
+  var chatTip = null, chatTipFest = false, chatTipSpan = null;
+  function chatTipEl() {
+    if (!chatTip) {
+      chatTip = document.createElement('div');
+      chatTip.className = 'chat-tip';
+      document.body.appendChild(chatTip);
+      chatTip.addEventListener('click', chatTipAktion);
+    }
+    return chatTip;
+  }
+
+  function chatTipFuellen(span, mitAktionen) {
+    var zeile = span.closest('.chat-line');
+    var l = zeile && zeile._line;
+    if (!l) return false;
+    var tip = chatTipEl();
+    tip.innerHTML = '';
+    var h = Number(span.getAttribute('data-h')), k = Number(span.getAttribute('data-k'));
+    var hov = h >= 0 && l.hov ? l.hov[h] : null;
+    var kl = k >= 0 && l.klick ? l.klick[k] : null;
+    if (hov && hov.m) {
+      var box = document.createElement('div');
+      box.className = 'chat-tip-text';
+      box.appendChild(motdNodes(hov.m));
+      tip.appendChild(box);
+    } else if (hov && hov.i) {
+      var it = hov.i;
+      var kopf = document.createElement('div');
+      kopf.className = 'chat-tip-text';
+      if (it.n) kopf.appendChild(motdNodes(it.n));
+      else { var nm = document.createElement('span'); nm.textContent = it.id.replace(/_/g, ' '); if (it.e) nm.style.color = '#7fd4ff'; kopf.appendChild(nm); }
+      if (it.c > 1) { var an = document.createElement('span'); an.className = 'sub'; an.textContent = ' ×' + it.c; kopf.appendChild(an); }
+      (it.lore || []).forEach(function (zl) { kopf.appendChild(document.createElement('br')); kopf.appendChild(motdNodes(zl)); });
+      if (it.e) { var v = document.createElement('div'); v.className = 'sub'; v.textContent = 'verzaubert'; kopf.appendChild(v); }
+      var idz = document.createElement('div'); idz.className = 'sub'; idz.textContent = 'minecraft:' + it.id; kopf.appendChild(idz);
+      tip.appendChild(kopf);
+    }
+    if (kl) {
+      var akt = document.createElement('div');
+      akt.className = 'chat-tip-akt';
+      var titel = { run_command: 'Befehl', suggest_command: 'Vorschlag', open_url: 'Link', copy_to_clipboard: 'Kopieren' }[kl.a] || 'Klick';
+      var wert = document.createElement('code');
+      wert.textContent = kl.v;
+      var lab = document.createElement('span');
+      lab.className = 'sub';
+      lab.textContent = titel + ': ';
+      akt.appendChild(lab);
+      akt.appendChild(wert);
+      if (mitAktionen) {
+        var knopf = document.createElement(kl.a === 'open_url' ? 'a' : 'button');
+        knopf.className = 'small';
+        if (kl.a === 'open_url') { knopf.href = kl.v; knopf.target = '_blank'; knopf.rel = 'noopener noreferrer'; knopf.textContent = 'Öffnen ↗'; }
+        else if (kl.a === 'run_command') knopf.textContent = '▶ Als ' + l.bot + ' ausführen';
+        else if (kl.a === 'suggest_command') knopf.textContent = 'Ins Chatfeld';
+        else knopf.textContent = 'Kopieren';
+        knopf.setAttribute('data-aktion', kl.a);
+        knopf.setAttribute('data-wert', kl.v);
+        knopf.setAttribute('data-bot', l.bot);
+        akt.appendChild(document.createElement('br'));
+        akt.appendChild(knopf);
+      } else if (!('ontouchstart' in window)) {
+        var hinweis = document.createElement('div');
+        hinweis.className = 'sub';
+        hinweis.textContent = 'Klicken für Aktion';
+        akt.appendChild(hinweis);
+      }
+      tip.appendChild(akt);
+    }
+    if (!tip.firstChild) return false;
+    tip.style.display = 'block';
+    return true;
+  }
+
+  function chatTipSetzen(x, y) {
+    var tip = chatTipEl();
+    var links = Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 8, x + 12));
+    var oben = y - tip.offsetHeight - 12;
+    if (oben < 8) oben = Math.min(window.innerHeight - tip.offsetHeight - 8, y + 16);
+    tip.style.left = links + 'px';
+    tip.style.top = Math.max(8, oben) + 'px';
+  }
+
+  function chatTipWeg() {
+    chatTipFest = false; chatTipSpan = null;
+    if (chatTip) { chatTip.style.display = 'none'; chatTip.classList.remove('fest'); }
+  }
+
+  function chatTipAktion(e) {
+    var b = e.target.closest('[data-aktion]');
+    if (!b) return;
+    var a = b.getAttribute('data-aktion'), v = b.getAttribute('data-wert');
+    if (a === 'open_url') { setTimeout(chatTipWeg, 0); return; }
+    e.preventDefault();
+    if (a === 'run_command') {
+      fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: b.getAttribute('data-bot'), message: v }) })
+        .then(function (r) { return r.json(); }).then(function (d) { if (d && d.error) alert(d.error); });
+    } else if (a === 'suggest_command') {
+      var inp = document.getElementById('chatInput');
+      if (inp) { inp.value = v; inp.focus(); }
+    } else if (navigator.clipboard) navigator.clipboard.writeText(v).catch(function () {});
+    chatTipWeg();
+  }
+
+  // PC: drüberfahren zeigt das Popup, klicken öffnet es mit Aktionen
+  chatlogEl.addEventListener('mouseover', function (e) {
+    if (chatTipFest) return;
+    var sp = e.target.closest('.chat-hov');
+    if (!sp) return;
+    if (chatTipFuellen(sp, false)) { chatTipSpan = sp; chatTipSetzen(e.clientX, e.clientY); }
+  });
+  chatlogEl.addEventListener('mousemove', function (e) {
+    if (!chatTipFest && chatTipSpan && e.target.closest('.chat-hov') === chatTipSpan) chatTipSetzen(e.clientX, e.clientY);
+  });
+  chatlogEl.addEventListener('mouseout', function (e) {
+    if (chatTipFest) return;
+    var sp = e.target.closest('.chat-hov');
+    if (sp && (!e.relatedTarget || !sp.contains(e.relatedTarget))) chatTipWeg();
+  });
+  // Klick/Tippen: Popup festhalten (am Handy der einzige Weg)
+  chatlogEl.addEventListener('click', function (e) {
+    var sp = e.target.closest('.chat-hov');
+    if (!sp) return;
+    e.preventDefault();
+    if (chatTipFest && chatTipSpan === sp) { chatTipWeg(); return; }
+    if (chatTipFuellen(sp, true)) {
+      chatTipFest = true; chatTipSpan = sp;
+      chatTip.classList.add('fest');
+      chatTipSetzen(e.clientX, e.clientY);
+    }
+  });
+  document.addEventListener('click', function (e) {
+    if (chatTipFest && !e.target.closest('.chat-tip') && !e.target.closest('.chat-hov')) chatTipWeg();
+  });
+  chatlogEl.addEventListener('scroll', function () { if (!chatTipFest) chatTipWeg(); });
 
   function updateChatPlaceholder() {
     var ph = chatlogEl.querySelector('.chat-off');
@@ -8104,7 +8855,7 @@ async function stopAllAccounts() {
     });
 
     knopf('Layout zurücksetzen', 'Alle Karten wieder an ihren Standardplatz und in Standardgröße', function () {
-      if (!confirm('Anordnung, Größen und eingeklappte Karten zurücksetzen?')) return;
+      if (!confirm('Anordnung, Größen und eingeklappte Karten zurücksetzen? (gilt für alle deine Geräte)')) return;
       try { ['panelLayout2', 'panelLayout', 'foldedCards'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
       location.reload();
     }, true);
@@ -8237,6 +8988,8 @@ async function stopAllAccounts() {
   });
 
   function speichern() {
+    // Auf Handy/iPad hochkant (eine Spalte) die Anordnung vom PC nicht ueberschreiben
+    if (mobil) return;
     var o = { v: 2, items: {} };
     items.forEach(function (it) { o.items[it.key] = { x: it.x, y: it.y, w: it.w, h: it.h, auto: it.auto }; });
     merke('panelLayout2', o);
@@ -8729,13 +9482,76 @@ function escAttr(v) {
   return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+// Laedt die gespeicherte Ansicht vor allen anderen Skripten in den Browser-Speicher
+// und schickt Aenderungen (Einklappen, Anordnung, Farbschema ...) an den Server.
+const UI_SYNC_SCRIPT = String.raw`<script>
+(function () {
+  var KEYS = ['afk-manager-theme', 'afk-manager-font', 'foldedCards', 'foldedAccounts', 'panelLayout2', 'verwDrawer', 'mcColors', 'petAnimal', 'crBot'];
+  var ls, ss;
+  try { ls = window.localStorage; ss = window.sessionStorage; } catch (e) { return; }
+  if (!ls) return;
+  var ui = window.PANEL_UI || {};
+  var proto = Storage.prototype, oSet = proto.setItem, oRem = proto.removeItem;
+
+  // Noch nicht bestaetigte Aenderungen (z.B. direkt vor einem Neuladen) haben Vorrang
+  var offen = {};
+  try { offen = JSON.parse(ss.getItem('uiOffen') || '{}') || {}; } catch (e) { offen = {}; }
+  Object.keys(offen).forEach(function (k) { if (offen[k] === null) delete ui[k]; else ui[k] = offen[k]; });
+
+  // Server-Stand uebernehmen
+  KEYS.forEach(function (k) {
+    try {
+      if (k in ui) oSet.call(ls, k, ui[k]);
+      else if (Object.keys(window.PANEL_UI || {}).length) oRem.call(ls, k);
+    } catch (e) {}
+  });
+
+  var timer = null;
+  function senden(sofort) {
+    clearTimeout(timer);
+    var los = function () {
+      var body = offen;
+      if (!Object.keys(body).length) return;
+      fetch('/api/me/ui', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ set: body }), keepalive: true, credentials: 'same-origin' })
+        .then(function (r) {
+          if (!r.ok) return;
+          Object.keys(body).forEach(function (k) { if (offen[k] === body[k]) delete offen[k]; });
+          try { oSet.call(ss, 'uiOffen', JSON.stringify(offen)); } catch (e) {}
+        }).catch(function () {});
+    };
+    if (sofort) los(); else timer = setTimeout(los, 700);
+  }
+  function merken(k, v) {
+    offen[k] = v;
+    try { oSet.call(ss, 'uiOffen', JSON.stringify(offen)); } catch (e) {}
+  }
+
+  proto.setItem = function (k, v) {
+    oSet.apply(this, arguments);
+    if (this === ls && KEYS.indexOf(k) >= 0 && ui[k] !== String(v)) { ui[k] = String(v); merken(k, String(v)); senden(false); }
+  };
+  proto.removeItem = function (k) {
+    oRem.apply(this, arguments);
+    if (this === ls && KEYS.indexOf(k) >= 0 && (k in ui)) { delete ui[k]; merken(k, null); senden(true); }
+  };
+  window.addEventListener('pagehide', function () { senden(true); });
+
+  // Erstes Mal mit diesem Benutzer: was dieser Browser schon hat, hochladen
+  if (!Object.keys(window.PANEL_UI || {}).length) {
+    KEYS.forEach(function (k) { var v = ls.getItem(k); if (v !== null) { ui[k] = v; merken(k, v); } });
+  }
+  senden(false);
+})();
+</script>`;
+
 function pageFor(user) {
   let html = INDEX_HTML;
 
   const me = { name: user.name, admin: user.admin, manage: user.manage, limited: isLimited(user) };
   // JSON sicher in ein <script> einbetten
   const meJson = JSON.stringify(me).replace(/</g, '\\u003c');
-  let head = `<script>window.PANEL_ME=${meJson};</script>`;
+  const uiJson = JSON.stringify(uiPrefs[user.id] || {}).replace(/</g, '\\u003c');
+  let head = `<script>window.PANEL_ME=${meJson};window.PANEL_UI=${uiJson};</script>` + UI_SYNC_SCRIPT;
   if (!user.manage) {
     head += '<style>.full-only,[data-act="remove"],[data-act="primary"],[data-act="rename"]{display:none!important}</style>';
   }
