@@ -4287,7 +4287,7 @@ app.post('/api/stop-all', requireAuth, async (req, res) => {
 
 // ---------------- Chat / Tab-Complete ----------------
 
-app.post('/api/chat', requireAuth, (req, res) => {
+const hChat = (req, res) => {
   const message = cleanMessage(req.body?.message).slice(0, MAX_CHAT_LENGTH);
 
   if (!message) {
@@ -4295,7 +4295,7 @@ app.post('/api/chat', requireAuth, (req, res) => {
   }
 
   let username = String(req.body?.username || '');
-  const user = sessionUser(sidOf(req));
+  const user = req.user || sessionUser(sidOf(req));
 
   if (isLimited(user)) {
     if (username && !canSee(user, username)) return res.status(403).json({ error: 'Kein Zugriff auf diesen Account.' });
@@ -4322,7 +4322,8 @@ app.post('/api/chat', requireAuth, (req, res) => {
   }
 
   res.json({ ok: true, bot: username });
-});
+};
+app.post('/api/chat', requireAuth, hChat);
 
 app.post('/api/tabcomplete', requireAuth, async (req, res) => {
   if (!canSee(sessionUser(sidOf(req)), String(req.body?.username || ''))) return res.json({ matches: [] });
@@ -4652,6 +4653,22 @@ io.on('connection', socket => {
     if (!u) return antwort({ status: 401, body: { error: 'Nicht angemeldet.' } });
 
     const url = String(msg?.url || '');
+
+    // Chat ueber die offene Verbindung: kein eigener HTTP-Umweg durch den Tunnel
+    if (url === '/api/chat') {
+      const body = msg?.body && typeof msg.body === 'object' ? msg.body : {};
+      const req = { body, headers: socket.handshake.headers || {}, user: u, method: 'POST', path: url, ip: socket.handshake.address, socket: {} };
+      let fertigC = false;
+      const resC = {
+        statusCode: 200,
+        status(c) { this.statusCode = c; return this; },
+        json(o) { if (!fertigC) { fertigC = true; antwort({ status: this.statusCode, body: o }); } return this; }
+      };
+      try { hChat(req, resC); } catch (err) { resC.status(500).json({ error: err.message }); }
+      if (resC.statusCode < 400) protokoll(req, 'Chat gesendet', String(body.username || '') + ' · „' + String(body.message || '').slice(0, 120) + '“');
+      return;
+    }
+
     const m = /^\/api\/(control|inv)\/([^/]+)(?:\/(state|action|close|workbench))?$/.exec(url);
     if (!m) return antwort({ status: 404, body: { error: 'Unbekannt.' } });
     const name = decodeURIComponent(m[2]);
@@ -6323,6 +6340,7 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .chat-hov { border-bottom: 1px dotted rgba(255,255,255,.35); cursor: help; }
   .chat-hov.chat-klick { cursor: pointer; border-bottom-style: dashed; }
   .chat-hov:hover { background: rgba(255,255,255,.07); border-radius: 3px; }
+  .chat-hinweis { color: #ff8a8a; font-size: 12px; padding: 2px 0; }
   .chat-tip { position: fixed; z-index: 60; display: none; pointer-events: none; max-width: min(360px, calc(100vw - 16px));
     background: #1a0f24; border: 2px solid #3b1d6b; border-radius: 6px; padding: 6px 9px; color: #fff;
     font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.45; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
@@ -6956,13 +6974,20 @@ function renderServerList(list) {
   if (list.some(function (s) { return s.id === prevNew; })) newAccSel.value = prevNew;
 
   // Chat wird pro Server getrennt angezeigt -> eigener Umschalter über dem Chatverlauf
+  // Nur neu aufbauen (und den Chat neu zeichnen), wenn sich die Serverliste
+  // wirklich geändert hat - früher passierte das bei jeder Statusänderung
+  // irgendeines Bots und hat den ganzen Chat jedes Mal neu gezeichnet.
   var chatSrvSel = document.getElementById('chatServerSelect');
   var prevChatSrv = chatSrvSel.value;
-  chatSrvSel.innerHTML = list.map(function (s) {
-    return '<option value="' + escHtml(s.id) + '">' + escHtml(s.name) + '</option>';
-  }).join('');
-  chatSrvSel.value = list.some(function (s) { return s.id === prevChatSrv; }) ? prevChatSrv : (list[0] ? list[0].id : '');
-  if (typeof onChatServerListChanged === 'function') onChatServerListChanged();
+  var srvSchluessel = list.map(function (s) { return s.id + '\u0001' + s.name; }).join('\u0000');
+  if (chatSrvSel._liste !== srvSchluessel) {
+    chatSrvSel._liste = srvSchluessel;
+    chatSrvSel.innerHTML = list.map(function (s) {
+      return '<option value="' + escHtml(s.id) + '">' + escHtml(s.name) + '</option>';
+    }).join('');
+    chatSrvSel.value = list.some(function (s) { return s.id === prevChatSrv; }) ? prevChatSrv : (list[0] ? list[0].id : '');
+    if (typeof onChatServerListChanged === 'function') onChatServerListChanged(chatSrvSel.value !== prevChatSrv);
+  }
 
   var box = document.getElementById('serverList');
   box.innerHTML = list.map(function (s) {
@@ -7239,17 +7264,56 @@ function applyTabMatch(input, state) {
   input.setSelectionRange(input.value.length, input.value.length);
 }
 
-async function sendChat() {
-  const username = chatAccountSelect.value;
-  const message = document.getElementById('chatInput').value;
-  if (!username || !message) return;
-  await fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, message }),
+// Senden blockiert nichts: Feld sofort leeren, Nachricht über die offene
+// Verbindung schicken (HTTP nur als Ersatz). Klappt es nicht, kommt der Text
+// zurück ins Feld und der Grund steht im Chat.
+function chatSenden(username, message) {
+  const body = { username, message };
+  return new Promise((resolve) => {
+    if (typeof socket !== 'undefined' && socket && socket.connected) {
+      socket.timeout(6000).emit('rpc', { url: '/api/chat', body }, (err, r) => {
+        if (!err && r) return resolve({ ok: r.status < 400, d: r.body || {} });
+        resolve(null);
+      });
+    } else resolve(null);
+  }).then((r) => {
+    if (r) return r;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+    return fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl ? ctrl.signal : undefined,
+    }).then((res) => res.json().catch(() => ({})).then((d) => ({ ok: res.ok, d })))
+      .catch(() => ({ ok: false, d: { error: 'Keine Verbindung zum Panel.' } }))
+      .finally(() => { if (t) clearTimeout(t); });
   });
-  document.getElementById('chatInput').value = '';
+}
+
+function chatHinweis(text) {
+  const log = document.getElementById('chatlog');
+  if (!log) return;
+  const d = document.createElement('div');
+  d.className = 'chat-hinweis';
+  d.textContent = '⚠ ' + text;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+  setTimeout(() => d.remove(), 8000);
+}
+
+function sendChat() {
+  const input = document.getElementById('chatInput');
+  const username = chatAccountSelect.value;
+  const message = input.value;
+  if (!username || !message.trim()) return;
+  input.value = '';
   clearTabState();
+  chatSenden(username, message).then((r) => {
+    if (r.ok) return;
+    if (!input.value) input.value = message;
+    chatHinweis('Nicht gesendet (' + username + '): ' + ((r.d && r.d.error) || 'unbekannter Fehler'));
+  });
 }
 
 async function startAccount(username) {
@@ -7610,6 +7674,18 @@ async function stopAllAccounts() {
 
   function fillSelect(sel, names, primary) {
     var prev = sel.value;
+    var schluessel = names.join('\u0000');
+    // Gleiche Liste -> nichts anfassen. Sonst klappt ein gerade offenes
+    // Auswahlfeld zu bzw. springt zurück, während man umschaltet.
+    if (sel._namen === schluessel && sel.options.length === names.length) {
+      if (names.indexOf(prev) < 0) sel.value = names.indexOf(primary) >= 0 ? primary : (names[0] || '');
+      return;
+    }
+    if (document.activeElement === sel && names.indexOf(prev) >= 0) {
+      setTimeout(function () { if (document.activeElement !== sel) fillSelect(sel, names, primary); }, 400);
+      return;
+    }
+    sel._namen = schluessel;
     sel.innerHTML = names.map(function (n) { return '<option value="' + esc(n) + '">' + esc(n) + '</option>'; }).join('');
     sel.value = names.indexOf(prev) >= 0 ? prev : (names.indexOf(primary) >= 0 ? primary : (names[0] || ''));
   }
@@ -8203,9 +8279,9 @@ async function stopAllAccounts() {
     chatActive = onlineOnServer > 0;
   }
 
-  onChatServerListChanged = function () {
+  onChatServerListChanged = function (serverGewechselt) {
     refreshChatAccountSelect();
-    renderChat();
+    if (serverGewechselt || !chatlogEl.children.length) renderChat();
   };
 
   chatServerSelect.addEventListener('change', function () {
