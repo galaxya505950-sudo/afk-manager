@@ -3869,6 +3869,22 @@ app.post('/api/accounts', requireAuth, async (req, res) => {
     const name = String(req.body?.username || '').trim();
     const serverId = String(req.body?.server || '') || getServer().id;
     await addAccount(name, name, serverId);
+
+    // Eingeschraenkter Benutzer legt einen Account an -> der gehoert ab jetzt
+    // zu seinen sichtbaren Accounts (vorher sah ihn nur der Admin)
+    const user = req.user || sessionUser(sidOf(req));
+    if (isLimited(user)) {
+      try {
+        const liste = Array.isArray(user.accounts) ? user.accounts : [];
+        if (!liste.some(n => n.toLowerCase() === name.toLowerCase())) {
+          userStore.update(user.id, { accounts: [...liste, name] });
+        }
+      } catch (err) {
+        console.warn('[BENUTZER] Account konnte nicht zugeordnet werden:', err.message);
+      }
+      pushAccounts();
+    }
+
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: err.message });
