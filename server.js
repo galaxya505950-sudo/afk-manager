@@ -1019,6 +1019,45 @@ function panelAccounts() {
 // Ohne diese Pruefung schreibt das Panel (Steuerung, Auto-Chat, Chat) noch in
 // einen bereits geschlossenen Socket - das ist die Quelle der "write EPIPE"-
 // Fehler, die dann als Bot-Fehler auftauchen und einen Reconnect ausloesen.
+// mineflayer wartet nach jedem open_window mit bot.once('setWindowItems:<id>')
+// auf den Inhalt. Schliesst der Bot/Server das Fenster vorher (schnelle GUIs,
+// /sell, Crates), bleibt dieser Warter fuer immer haengen. Sie sammeln sich
+// (MaxListenersExceededWarning) und feuern spaeter alle auf einmal mit alten
+// Fenstern als 'windowOpen'. Hier merken wir uns genau diese Warter und
+// raeumen sie weg, sobald das Fenster nicht mehr aktuell ist.
+function fensterWarterAufraeumen(bot) {
+  const client = bot && bot._client;
+  if (!client || typeof client.prependListener !== 'function') return;
+
+  let offen = []; // [{ ev, fn }]
+
+  const wegraeumen = () => {
+    for (const { ev, fn } of offen) bot.removeListener(ev, fn);
+    offen = [];
+  };
+
+  // prependListener laeuft immer VOR mineflayers open_window-Handler. Was
+  // danach neu an 'setWindowItems:<id>' haengt, ist mineflayers Warter.
+  // (Erst nach dem Paket nachsehen - unsere Listener koennen vor denen von
+  // mineflayer angemeldet worden sein.)
+  client.prependListener('open_window', p => {
+    wegraeumen(); // ein neues Fenster ersetzt jedes alte
+    const ev = 'setWindowItems:' + p.windowId;
+    const alt = bot.rawListeners(ev).slice();
+    process.nextTick(() => {
+      for (const fn of bot.rawListeners(ev)) {
+        if (!alt.includes(fn)) offen.push({ ev, fn });
+      }
+    });
+  });
+  // Inhalt kam an -> der Warter hat sich selbst entfernt
+  client.on('window_items', p => {
+    offen = offen.filter(o => o.ev !== 'setWindowItems:' + p.windowId);
+  });
+  bot.on('windowClose', wegraeumen);
+  client.on('respawn', wegraeumen);
+}
+
 function liveBot(rt) {
   if (!rt || rt.dead || !rt.bot) return null;
 
@@ -1796,6 +1835,9 @@ function attachPanelHooks(name, bot, runtime) {
   // Beim Trennen sieht man damit sofort, ob der Server aufgehoert hat zu senden
   // (dann liegt es nicht am Panel) oder ob die Pakete bis zuletzt ankamen.
   try {
+    // Haengende Fenster-Warter von mineflayer aufraeumen (siehe Funktion)
+    fensterWarterAufraeumen(bot);
+
     // Kartenbilder mitschneiden (fuer die Vorschau im Inventar)
     bot._client?.on('map', p => {
       try { karteEmpfangen(getAccount(name)?.server, p); } catch {}
