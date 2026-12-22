@@ -44,6 +44,25 @@
 
 'use strict';
 
+// panel.env selbst einlesen (Discord-Token usw.) - so klappt es auch, wenn das
+// Panel nicht über start.sh läuft (pm2, systemd ...). Was schon in der
+// Umgebung steht, hat Vorrang.
+(function panelEnvLaden() {
+  try {
+    const datei = require('path').join(__dirname, 'panel.env');
+    if (!require('fs').existsSync(datei)) return;
+    for (const zeile of require('fs').readFileSync(datei, 'utf8').split(/\r?\n/)) {
+      const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(zeile);
+      if (!m || zeile.trim().startsWith('#')) continue;
+      let wert = m[2];
+      if ((wert.startsWith('"') && wert.endsWith('"')) || (wert.startsWith("'") && wert.endsWith("'"))) wert = wert.slice(1, -1);
+      if (wert !== '' && process.env[m[1]] === undefined) process.env[m[1]] = wert;
+    }
+  } catch (err) {
+    console.warn('[PANEL] panel.env konnte nicht gelesen werden:', err.message);
+  }
+})();
+
 const mineflayer = require('mineflayer');
 const { createBedrockBot } = require('./bedrock');
 const fs = require('fs');
