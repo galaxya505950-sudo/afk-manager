@@ -465,7 +465,8 @@ app.set('trust proxy', TRUST_PROXY ? (/^\d+$/.test(TRUST_PROXY) ? Number(TRUST_P
 // ------------------------------------------------------------
 
 function validAccountName(name) {
-  return typeof name === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(name);
+  // Ein Punkt am Anfang ist erlaubt: Bedrock-Spieler heißen über Geyser meist ".Name"
+  return typeof name === 'string' && /^\.?[A-Za-z0-9_-]{1,32}$/.test(name);
 }
 
 // E-Mail ODER reiner Minecraft-/Bot-Name (das Panel legt Accounts nur mit dem Namen an)
@@ -473,7 +474,7 @@ function validEmail(email) {
   return (
     typeof email === 'string' &&
     email.length <= 254 &&
-    (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || /^[A-Za-z0-9_-]{1,32}$/.test(email))
+    (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || /^\.?[A-Za-z0-9_-]{1,32}$/.test(email))
   );
 }
 
@@ -528,7 +529,9 @@ function safeReadAccounts() {
         // Bedrock-Accounts (über Geyser); fehlt das Feld, ist es ein Java-Account
         ...(a.edition === 'bedrock' ? { edition: 'bedrock' } : {}),
         // Bedrock-Account, der die Microsoft-Anmeldung eines Java-Accounts mitnutzt
-        ...(a.edition === 'bedrock' && typeof a.bedrockVon === 'string' && validAccountName(a.bedrockVon) ? { bedrockVon: a.bedrockVon } : {})
+        ...(a.edition === 'bedrock' && typeof a.bedrockVon === 'string' && validAccountName(a.bedrockVon) ? { bedrockVon: a.bedrockVon } : {}),
+        // Name steht fest (schon automatisch angepasst oder selbst umbenannt)
+        ...(a.edition === 'bedrock' && a.nameFest === true ? { nameFest: true } : {})
       }))
       .filter(a => validAccountName(a.name) && validEmail(a.email));
   } catch (err) {
@@ -618,6 +621,11 @@ function accountProfileDir(name) {
   if (!validAccountName(name)) {
     throw new Error('Invalid account name');
   }
+  // Namen mit Punkt (".Name" bei Bedrock) und Namen eigener Panel-Ordner nicht
+  // direkt als Ordner nehmen - sonst könnte z.B. ".session-secret" auf die
+  // Schlüsseldatei zeigen. "@" kommt in Account-Namen nie vor.
+  if (name.startsWith('.')) return path.join(ACCOUNTS_DIR, '@' + name.slice(1));
+  if (/^(karten|skins)$/i.test(name)) return path.join(ACCOUNTS_DIR, '@@' + name);
   return path.join(ACCOUNTS_DIR, name);
 }
 
@@ -4079,6 +4087,21 @@ app.post('/api/accounts/:name/rename', requireAuth, async (req, res) => {
   }
 
   try {
+    // Bedrock: Login-Name behalten, sonst ist die gespeicherte Anmeldung weg
+    await accountUmbenennen(old, nn, { loginNameBehalten: getAccount(old)?.edition === 'bedrock' });
+    const acc = getAccount(nn);
+    if (acc && acc.edition === 'bedrock') { acc.nameFest = true; saveAccounts(); }
+    pushAccounts();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Account umbenennen (stoppt den Bot). loginNameBehalten: der gespeicherte
+// Microsoft-Login hängt am Login-Namen - beim automatischen Umbenennen behalten.
+async function accountUmbenennen(old, nn, { loginNameBehalten = false } = {}) {
+  {
     await stopBot(old);
 
     const acc = getAccount(old);
@@ -4087,7 +4110,7 @@ app.post('/api/accounts/:name/rename', requireAuth, async (req, res) => {
 
     if (fs.existsSync(from) && from !== to) fs.renameSync(from, to);
 
-    if (acc.email === old) acc.email = nn;
+    if (acc.email === old && !loginNameBehalten) acc.email = nn;
     acc.name = nn;
     userStore.renameAccount(old, nn);
 
@@ -4123,13 +4146,36 @@ app.post('/api/accounts/:name/rename', requireAuth, async (req, res) => {
 
     if (primaryName === old) primaryName = nn;
     saveMeta();
-
-    pushAccounts();
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
   }
-});
+}
+
+// Bedrock: Account nach dem ersten Join so nennen, wie er auf dem Server heißt
+function bedrockNamePruefen(account, bot) {
+  if (!account || account.edition !== 'bedrock' || account.nameFest) return;
+  const imSpiel = String(bot.username || '').trim();
+  if (!imSpiel) return;
+  const wunsch = imSpiel.replace(/\s+/g, '_').replace(/(?!^\.)[^A-Za-z0-9_-]/g, '').slice(0, 33);
+  const alt = account.name;
+  if (wunsch === alt) { account.nameFest = true; saveAccounts(); return; }
+  if (!validAccountName(wunsch) || accounts.some(a => a !== account && a.name.toLowerCase() === wunsch.toLowerCase())) {
+    console.log(`[BEDROCK] ${alt}: Name "${imSpiel}" geht nicht oder ist vergeben - Name bleibt`);
+    account.nameFest = true;
+    saveAccounts();
+    return;
+  }
+  account.nameFest = true;
+  setTimeout(async () => {
+    try {
+      console.log(`[BEDROCK] ${alt} heißt im Spiel "${imSpiel}" - Account wird umbenannt`);
+      await accountUmbenennen(alt, wunsch, { loginNameBehalten: true });
+      saveAccounts();
+      pushAccounts();
+      await startBot(wunsch);
+    } catch (err) {
+      console.warn(`[BEDROCK] Umbenennen von ${alt} fehlgeschlagen:`, err.message);
+    }
+  }, 1500);
+}
 
 // ---------------- Auto-Chat ----------------
 
@@ -5140,6 +5186,7 @@ async function startBot(name) {
     reconnectCount.set(name, 0);
     clearAuthRequest(name);
 
+    if (account.edition === 'bedrock') bedrockNamePruefen(account, bot);
     if (bot.username && account.mcName !== bot.username) {
       account.mcName = bot.username;
       try {
