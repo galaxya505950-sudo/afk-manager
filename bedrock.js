@@ -157,8 +157,11 @@ function versionFuerProtokoll(protocol) {
   if (treffer) return { version: treffer };
   const max = Math.max(...Object.values(Versions));
   if (protocol > max) {
-    // Geyser nimmt meist auch etwas ältere Clients an -> mit der neuesten bekannten Version versuchen
-    return { version: CURRENT_VERSION, warnung: `Server nutzt Bedrock-Protokoll ${protocol}, die Bibliothek kann bis ${CURRENT_VERSION} - versuche es damit. Klappt es nicht: im Panel-Ordner "npm update bedrock-protocol".` };
+    // Geyser nimmt meist auch etwas ältere Clients an -> mit der neuesten bekannten
+    // Version versuchen (die Liste kommt aus minecraft-data, kann also älter sein
+    // als CURRENT_VERSION von bedrock-protocol)
+    const neueste = Versions[CURRENT_VERSION] ? CURRENT_VERSION : Object.keys(Versions).find(v => Versions[v] === max);
+    return { version: neueste, warnung: `Server nutzt Bedrock-Protokoll ${protocol}, bekannt ist nur bis ${neueste} - versuche es damit. Klappt es nicht: im Panel-Ordner "npm install" bzw. "npm update minecraft-data bedrock-protocol".` };
   }
   return { version: null, fehler: `Bedrock-Protokoll ${protocol} wird nicht unterstützt.` };
 }
@@ -320,7 +323,8 @@ class BedrockBot extends EventEmitter {
           if (wahl.warnung) console.warn('[BEDROCK] ' + wahl.warnung);
           version = wahl.version;
         } else {
-          version = require('bedrock-protocol/src/options').CURRENT_VERSION;
+          const { CURRENT_VERSION, Versions } = require('bedrock-protocol/src/options');
+          version = Versions[CURRENT_VERSION] ? CURRENT_VERSION : Object.keys(Versions).reduce((a, v) => (Versions[v] > (Versions[a] || 0) ? v : a), Object.keys(Versions)[0]);
         }
       }
     } else if (transport === 'nethernet') {

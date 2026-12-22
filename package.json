@@ -16,7 +16,8 @@
     "socket.io": "^4.8.1",
     "bedrock-protocol": "^3.62.0",
     "prismarine-xbox-services": "file:vendor/prismarine-xbox-services",
-    "raknet-native": "file:vendor/raknet-native-stub"
+    "raknet-native": "file:vendor/raknet-native-stub",
+    "minecraft-data": "^3.120.0"
   },
   "optionalDependencies": {
     "discord.js": "^14.16.3"
