@@ -1,0 +1,43 @@
+{
+  "name": "prismarine-xbox-services",
+  "version": "0.1.0",
+  "description": "Xbox and PlayFab services API for Node.js",
+  "main": "src/index.js",
+  "standard": {
+    "globals": [
+      "WebSocket",
+      "CloseEvent"
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PrismarineJS/prismarine-xbox-services.git"
+  },
+  "keywords": [
+    "xbox",
+    "playfab",
+    "minecraft",
+    "prismarine",
+    "rta"
+  ],
+  "author": "PrismarineJS",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/PrismarineJS/prismarine-xbox-services/issues"
+  },
+  "homepage": "https://github.com/PrismarineJS/prismarine-xbox-services#readme",
+  "files": [
+    "src/",
+    "types/",
+    "docs/",
+    "HISTORY.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "types": "types/index.d.ts",
+  "dependencies": {
+    "debug": "^4.3.4",
+    "json-bigint": "^1.0.0"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "raknet-native",
+  "version": "1.2.3-panel",
+  "description": "Platzhalter: das Panel nutzt jsp-raknet (reines JavaScript), damit npm install ohne Compiler klappt",
+  "main": "index.js"
+}

@@ -17,6 +17,8 @@ andere Server kannst du in der Verwaltung hinzufügen.
 - **Discord (optional):** Status-Übersicht, Chat in beide Richtungen, Alarme mit Ping, Logs,
   Microsoft-Login-Codes, `/aufraeumen`
 - **Echte Minecraft-Texturen** im Inventar (auf Knopfdruck, direkt von Mojang)
+- **Bedrock-Accounts** auf Servern mit Geyser: online bleiben, Chat, Befehle, Inventar und Menüs
+  (beim Anlegen „Bedrock-Account“ wählen, Bedrock-Port in der Serververwaltung, Standard 19132)
 
 ## Installieren
 
@@ -51,6 +53,17 @@ cd ~/afk-manager && ./start.sh
 
 Vom Handy im selben WLAN: in `panel.env` die Zeile `PANEL_HOST=0.0.0.0` einschalten
 (das `#` davor löschen) und dann `http://<IP-des-Rechners>:3000` öffnen.
+
+## Bedrock-Accounts
+
+Geht auf Java-Servern, die Bedrock-Spieler über **Geyser** reinlassen (Bedrock-Spieler haben dort meist
+einen Punkt vor dem Namen). Beim Anlegen „Bedrock-Account“ wählen und beim Server den Bedrock-Port
+eintragen (leer = 19132). Beim ersten Start kommt ein Microsoft-Code wie bei Java – mit dem Konto
+anmelden, dem die Bedrock Edition gehört.
+
+Geht: online bleiben, Chat und Befehle, Inventar, Menüs anklicken, Hotbar, Items werfen.
+Geht nicht: Laufen/WASD, Abbauen, Blöcke benutzen. Shift-Klick und Doppelklick übersetzt Geyser für
+Bedrock-Spieler in normale Klicks.
 
 ## Updates
 

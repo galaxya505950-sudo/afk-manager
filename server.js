@@ -45,6 +45,7 @@
 'use strict';
 
 const mineflayer = require('mineflayer');
+const { createBedrockBot } = require('./bedrock');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -523,7 +524,9 @@ function safeReadAccounts() {
         server: typeof a.server === 'string' ? a.server : '',
         // Gesetzt bei einer Kopie auf einem weiteren Server: Name des Accounts,
         // dessen Microsoft-Anmeldung (Profilordner) mitbenutzt wird
-        profile: typeof a.profile === 'string' && validAccountName(a.profile) && a.profile !== a.name ? a.profile : ''
+        profile: typeof a.profile === 'string' && validAccountName(a.profile) && a.profile !== a.name ? a.profile : '',
+        // Bedrock-Accounts (über Geyser); fehlt das Feld, ist es ein Java-Account
+        ...(a.edition === 'bedrock' ? { edition: 'bedrock' } : {})
       }))
       .filter(a => validAccountName(a.name) && validEmail(a.email));
   } catch (err) {
@@ -547,7 +550,7 @@ function loadServers() {
     if (Array.isArray(parsed)) {
       servers = parsed
         .filter(s => s && typeof s === 'object' && typeof s.id === 'string' && validHost(s.host) && validPort(s.port))
-        .map(s => ({ id: s.id, name: String(s.name || s.host).slice(0, 40) || s.host, host: s.host, port: Number(s.port) }));
+        .map(s => ({ id: s.id, name: String(s.name || s.host).slice(0, 40) || s.host, host: s.host, port: Number(s.port), ...(validPort(s.bedrockPort) ? { bedrockPort: Number(s.bedrockPort) } : {}) }));
     }
   } catch {}
 
@@ -1006,6 +1009,7 @@ function panelAccounts() {
       server: srv.id,
       serverName: srv.name,
       copyOf: acc.profile || '',
+      edition: acc.edition === 'bedrock' ? 'bedrock' : 'java',
       canChangeServer: !active,
       schedule: schedules.get(acc.name) || null,
       deaths: rt ? rt.deaths || 0 : 0,
@@ -3871,6 +3875,22 @@ app.post('/api/servers', requireAuth, (req, res) => {
   res.json({ ok: true, server });
 });
 
+// Bedrock-Port eines Servers (Geyser). Leer = Standard 19132
+app.post('/api/servers/:id/bedrock', requireAuth, (req, res) => {
+  const srv = servers.find(s => s.id === req.params.id);
+  if (!srv) return res.status(404).json({ error: 'Server nicht gefunden.' });
+  const roh = req.body?.port;
+  if (roh === '' || roh === null || roh === undefined) {
+    delete srv.bedrockPort;
+  } else {
+    const port = Number(roh);
+    if (!validPort(port)) return res.status(400).json({ error: 'Ungültiger Port (1–65535).' });
+    srv.bedrockPort = port;
+  }
+  saveServers();
+  res.json({ ok: true, server: srv });
+});
+
 app.delete('/api/servers/:id', requireAuth, (req, res) => {
   const id = req.params.id;
 
@@ -3910,7 +3930,8 @@ app.post('/api/accounts', requireAuth, async (req, res) => {
     // Der Minecraft-Name dient zugleich als Login-Hinweis; die Anmeldung laeuft per Device-Code.
     const name = String(req.body?.username || '').trim();
     const serverId = String(req.body?.server || '') || getServer().id;
-    await addAccount(name, name, serverId);
+    const edition = req.body?.edition === 'bedrock' ? 'bedrock' : 'java';
+    await addAccount(name, name, serverId, edition);
 
     // Eingeschraenkter Benutzer legt einen Account an -> der gehoert ab jetzt
     // zu seinen sichtbaren Accounts (vorher sah ihn nur der Admin)
@@ -4868,6 +4889,39 @@ function buildBotOptions(account) {
   };
 }
 
+// Java-Daten, mit denen Bedrock-Items/Chat wie bei Java-Bots angezeigt werden
+let bedrockJava = null;
+function bedrockJavaDaten() {
+  if (bedrockJava) return bedrockJava;
+  const mcData = require('minecraft-data');
+  const wunsch = MC_VERSION || (require('minecraft-protocol').supportedVersions || []).slice(-1)[0] || '1.21.4';
+  const registry = mcData(wunsch) || mcData('1.21.4');
+  let ChatMessage = null;
+  try { ChatMessage = require('prismarine-chat')(registry); } catch {}
+  bedrockJava = { registry, ChatMessage };
+  return bedrockJava;
+}
+
+function buildBedrockOptions(account) {
+  const srv = getServer(account.server);
+  const java = bedrockJavaDaten();
+  return {
+    host: srv.host,
+    port: srv.bedrockPort || 19132,
+    username: account.email,
+    // Eigener Ordner: Bedrock braucht andere Microsoft-Tokens als Java
+    profilesFolder: (() => { const d = path.join(secureProfileDir(authProfileName(account)), 'bedrock'); ensureDir(d); return d; })(),
+    javaRegistry: java.registry,
+    ChatMessage: java.ChatMessage,
+    onMsaCode: data => {
+      handleMicrosoftAuth(account.name, {
+        userCode: data?.user_code,
+        verificationUri: data?.verification_uri || 'https://www.microsoft.com/link'
+      });
+    }
+  };
+}
+
 // ------------------------------------------------------------
 // Bot status helpers
 // ------------------------------------------------------------
@@ -4953,7 +5007,9 @@ async function startBot(name) {
   let bot;
 
   try {
-    bot = mineflayer.createBot(buildBotOptions(account));
+    bot = account.edition === 'bedrock'
+      ? createBedrockBot(buildBedrockOptions(account))
+      : mineflayer.createBot(buildBotOptions(account));
     runtime.bot = bot;
     watchOutgoingChat(name, bot);
     watchInventory(name, bot);
@@ -5541,7 +5597,7 @@ async function stopAllBots() {
 // Add / remove account
 // ------------------------------------------------------------
 
-async function addAccount(name, email, serverId) {
+async function addAccount(name, email, serverId, edition) {
   name = String(name || '').trim();
   email = String(email || '').trim();
 
@@ -5567,7 +5623,7 @@ async function addAccount(name, email, serverId) {
 
   const server = servers.find(s => s.id === serverId) || servers[0];
 
-  accounts.push({ name, email, server: server.id });
+  accounts.push(edition === 'bedrock' ? { name, email, server: server.id, edition: 'bedrock' } : { name, email, server: server.id });
   saveAccounts();
 
   accountStatus.set(name, 'offline');
@@ -5624,7 +5680,8 @@ async function addServerCopy(baseName, serverId, startNow = false) {
     email: rootAcc.email,
     mcName: rootAcc.mcName || '',
     server: srv.id,
-    profile: root
+    profile: root,
+    ...(rootAcc.edition === 'bedrock' ? { edition: 'bedrock' } : {})
   });
   saveAccounts();
 
@@ -5999,6 +6056,9 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .acc-spacer { flex: 1; }
   .acc-head { margin-bottom: 6px; }
   .acc-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+  .bedrock-port-lbl { margin-left: auto; font-size: 11px; white-space: nowrap; }
+  .bedrock-port { width: 110px !important; margin: 0 6px !important; padding: 4px 8px !important; font-size: 12px !important; }
+  .ed-badge { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; background: rgba(76,175,80,.16); color: #7bd88f; border: 1px solid rgba(76,175,80,.35); }
   .srv-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 2px 8px 2px 6px;
     border-radius: 999px; background: var(--status-off-bg); color: var(--status-off-text); }
   .srv-pill::before, .srv-name::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--status-off-dot); flex-shrink: 0; }
@@ -6528,6 +6588,10 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
     <div class="card full-only verw-card">
       <h2>Account hinzufügen</h2>
       <input id="newUsername" placeholder="Minecraft-Benutzername" />
+      <select id="newAccountEdition" title="Java oder Bedrock">
+        <option value="java">Java-Account</option>
+        <option value="bedrock">Bedrock-Account (über Geyser)</option>
+      </select>
       <select id="newAccountServer"></select>
       <button id="addAccountBtn">Hinzufügen</button>
       <div class="sub" style="margin-top:8px;">
@@ -7006,10 +7070,11 @@ document.getElementById('addAccountBtn').addEventListener('click', async () => {
   const username = document.getElementById('newUsername').value.trim();
   if (!username) return;
   const server = document.getElementById('newAccountServer').value;
+  const edition = document.getElementById('newAccountEdition').value;
   const res = await fetch('/api/accounts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, server }),
+    body: JSON.stringify({ username, server, edition }),
   });
   const data = await res.json();
   if (!res.ok) alert(data.error || 'Fehler');
@@ -7055,6 +7120,7 @@ function renderServerList(list) {
   box.innerHTML = list.map(function (s) {
     return '<div class="autochat-item">' +
       '<span class="text">' + escHtml(s.name) + ' — ' + escHtml(s.host) + ':' + s.port + '</span>' +
+      '<span class="sub bedrock-port-lbl">Bedrock-Port</span><input class="bedrock-port" type="number" min="1" max="65535" data-server-bedrock="' + escHtml(s.id) + '" value="' + (s.bedrockPort ? s.bedrockPort : '') + '" placeholder="Bedrock 19132" title="Bedrock-Port (Geyser) für Bedrock-Accounts. Leer = 19132">' +
       (list.length > 1 && !s.inUse
         ? '<button class="icon-btn ghost" data-server-del="' + escHtml(s.id) + '" title="Löschen">✕</button>'
         : '<span class="delay-tag" title="Wird noch genutzt oder einziger Server">gesperrt</span>') +
@@ -7067,6 +7133,14 @@ function loadServers() {
     .then(function (d) { if (d && d.servers) renderServerList(d.servers); })
     .catch(function () {});
 }
+
+document.getElementById('serverList').addEventListener('change', function (e) {
+  var inp = e.target.closest('input[data-server-bedrock]');
+  if (!inp) return;
+  fetch('/api/servers/' + encodeURIComponent(inp.getAttribute('data-server-bedrock')) + '/bedrock', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ port: inp.value.trim() })
+  }).then(function (r) { return r.json(); }).then(function (d) { if (d && d.error) alert(d.error); return loadServers(); });
+});
 
 document.getElementById('serverList').addEventListener('click', function (e) {
   var b = e.target.closest('button[data-server-del]');
@@ -7663,6 +7737,7 @@ async function stopAllAccounts() {
       '<div class="account-name-line acc-head">' +
         '<button class="acc-fold" data-fold-acc="' + r + '" title="' + (zu ? 'Aufklappen' : 'Einklappen') + '">' + (zu ? '▸' : '▾') + '</button>' +
         '<strong class="acc-fold-name" data-fold-acc="' + r + '">' + r + '</strong>' +
+        (g.items[0].edition === 'bedrock' ? '<span class="ed-badge" title="Bedrock-Account (über Geyser)">Bedrock</span>' : '') +
         '<span class="acc-pills">' + pills + '</span>' +
         '<span class="acc-spacer"></span>' +
         btn('rename', root, '✎', 'icon-btn ghost', 'Umbenennen') +

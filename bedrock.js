@@ -1,0 +1,928 @@
+'use strict';
+
+// ------------------------------------------------------------
+// Bedrock-Bots (über Geyser auf Java-Servern)
+//
+// Baut einen Bot, der sich für das Panel wie ein mineflayer-Bot verhält:
+// gleiche Events (login, spawn, message, kicked, end, windowOpen ...),
+// gleiche Felder (inventory, currentWindow, health, players ...) und die
+// wichtigsten Methoden (chat, clickWindow, closeWindow, setQuickBarSlot).
+//
+// Grundlage ist bedrock-protocol mit der reinen JavaScript-RakNet-Bibliothek
+// (keine nativen Module -> npm install klappt überall).
+// ------------------------------------------------------------
+
+const { EventEmitter } = require('events');
+const dgram = require('dgram');
+
+let Vec3;
+try { Vec3 = require('vec3').Vec3; } catch {
+  Vec3 = class { constructor(x, y, z) { this.x = x; this.y = y; this.z = z; } offset(a, b, c) { return new Vec3(this.x + a, this.y + b, this.z + c); } distanceTo(o) { return Math.hypot(this.x - o.x, this.y - o.y, this.z - o.z); } floored() { return new Vec3(Math.floor(this.x), Math.floor(this.y), Math.floor(this.z)); } clone() { return new Vec3(this.x, this.y, this.z); } toString() { return `(${this.x}, ${this.y}, ${this.z})`; } };
+}
+
+const AUGENHOEHE = 1.62;
+
+// ---------- RakNet: jsp-raknet an aktuelle Server anpassen ----------
+// 1. Protokoll 11 statt 10 (sonst "incompatible protocol")
+// 2. Sicherheits-Cookie aus Reply 1 in Request 2 zurückschicken
+// 3. Nur die erste Antwort zählt - sonst entstehen mehrere Sitzungen
+let raknetGepatcht = false;
+function raknetPatchen() {
+  if (raknetGepatcht) return;
+  raknetGepatcht = true;
+  const mod = n => { const m = require('jsp-raknet/js/' + n); return m.default || m; };
+  const OCR1 = mod('protocol/OpenConnectionRequest1');
+  const OCR2 = mod('protocol/OpenConnectionRequest2');
+  const RakClient = (m => m.default || m.Client || m)(require('jsp-raknet/js/Client'));
+
+  const enc = OCR1.prototype.encode;
+  OCR1.prototype.encode = function () { this.protocol = 11; return enc.call(this); };
+
+  const sendBuf = RakClient.prototype.sendBuffer;
+  RakClient.prototype.sendBuffer = function (buf, ...rest) { if (buf) return sendBuf.call(this, buf, ...rest); };
+
+  const reply2 = RakClient.prototype.handleOpenConnectionReply2;
+  RakClient.prototype.handleOpenConnectionReply2 = async function (buffer) {
+    if (this.connection || this.state === 2) return;
+    return reply2.call(this, buffer);
+  };
+
+  RakClient.prototype.handleOpenConnectionReply1 = async function (buffer) {
+    if (this.state !== 0) return null;
+    this.state = 1;
+    // 0x06 | magic(16) | guid(8) | security(1) | [cookie(4)] | mtu(2)
+    const sicher = buffer[25] === 1;
+    const cookie = sicher ? buffer.subarray(26, 30) : null;
+    const mtu = buffer.readUInt16BE(sicher ? 30 : 26);
+    const p = new OCR2();
+    p.mtuSize = Math.min(mtu, 1400);
+    p.clientGUID = this.id;
+    p.serverAddress = this.address;
+    p.encode();
+    let out = Buffer.from(p.buffer);
+    if (cookie) out = Buffer.concat([out.subarray(0, 17), cookie, Buffer.from([0]), out.subarray(17)]);
+    return out;
+  };
+}
+
+// ---------- Server anpingen (RakNet "unconnected ping") ----------
+function bedrockPing(host, port, timeout = 4000) {
+  return new Promise((resolve, reject) => {
+    const sock = dgram.createSocket('udp4');
+    const MAGIC = Buffer.from('00ffff00fefefefefdfdfdfd12345678', 'hex');
+    const b = Buffer.alloc(33);
+    b[0] = 0x01;
+    b.writeBigInt64BE(BigInt(Date.now()), 1);
+    MAGIC.copy(b, 9);
+    b.writeBigInt64BE(BigInt(Math.floor(Math.random() * 1e9)), 25);
+    const fertig = (err, res) => { clearTimeout(t); try { sock.close(); } catch {} err ? reject(err) : resolve(res); };
+    const t = setTimeout(() => fertig(new Error(`Bedrock-Server ${host}:${port} antwortet nicht (kein Bedrock/Geyser auf diesem Port?)`)), timeout);
+    sock.on('error', e => fertig(e));
+    sock.on('message', m => {
+      if (m[0] !== 0x1c) return;
+      const teile = m.subarray(35).toString('utf8').split(';');
+      fertig(null, {
+        edition: teile[0], motd: teile[1], protocol: Number(teile[2]), version: teile[3],
+        players: Number(teile[4]), max: Number(teile[5]), portV4: Number(teile[10]) || null
+      });
+    });
+    sock.send(b, port, host, err => { if (err) fertig(err); });
+  });
+}
+
+// Passende bedrock-protocol-Version zum Protokoll des Servers
+function versionFuerProtokoll(protocol) {
+  const { Versions, CURRENT_VERSION } = require('bedrock-protocol/src/options');
+  const treffer = Object.keys(Versions).find(v => Versions[v] === protocol);
+  if (treffer) return { version: treffer };
+  const max = Math.max(...Object.values(Versions));
+  if (protocol > max) {
+    // Geyser nimmt meist auch etwas ältere Clients an -> mit der neuesten bekannten Version versuchen
+    return { version: CURRENT_VERSION, warnung: `Server nutzt Bedrock-Protokoll ${protocol}, die Bibliothek kann bis ${CURRENT_VERSION} - versuche es damit. Klappt es nicht: im Panel-Ordner "npm update bedrock-protocol".` };
+  }
+  return { version: null, fehler: `Bedrock-Protokoll ${protocol} wird nicht unterstützt.` };
+}
+
+// ---------- Texte: §-Formatierung -> Chat-Komponente ----------
+const FARBEN = { 0: 'black', 1: 'dark_blue', 2: 'dark_green', 3: 'dark_aqua', 4: 'dark_red', 5: 'dark_purple', 6: 'gold', 7: 'gray', 8: 'dark_gray', 9: 'blue', a: 'green', b: 'aqua', c: 'red', d: 'light_purple', e: 'yellow', f: 'white', g: 'gold' };
+const FORMAT = { l: 'bold', o: 'italic', n: 'underlined', m: 'strikethrough', k: 'obfuscated' };
+
+function legacyZuKomponente(text) {
+  const extra = [];
+  let stil = {};
+  let puffer = '';
+  const raus = () => { if (puffer) { extra.push({ text: puffer, ...stil }); puffer = ''; } };
+  const s = String(text || '');
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '§' && i + 1 < s.length) {
+      const c = s[i + 1].toLowerCase();
+      i++;
+      if (FARBEN[c]) { raus(); stil = { color: FARBEN[c] }; }
+      else if (FORMAT[c]) { raus(); stil = { ...stil, [FORMAT[c]]: true }; }
+      else if (c === 'r') { raus(); stil = {}; }
+      // andere Codes (z.B. Geysers §z) einfach weglassen
+      continue;
+    }
+    puffer += s[i];
+  }
+  raus();
+  return extra.length ? { text: '', extra } : { text: '' };
+}
+
+function ohneFormat(text) { return String(text || '').replace(/§./g, ''); }
+
+// Geyser schreibt vor GUI-Titel interne Codes wie "§z§3§r§r"
+function titelSaeubern(name) { return String(name || '').replace(/^(?:§[z0-9a-fk-or])*?§r§r/i, '').replace(/^§z§./, ''); }
+
+// ---------- Fenster (wie prismarine-windows) ----------
+class Fenster extends EventEmitter {
+  constructor(id, type, title, anzahlSlots, inventoryStart) {
+    super();
+    this.setMaxListeners(50);
+    this.id = id;
+    this.type = type;
+    this.title = title;
+    this.slots = new Array(anzahlSlots).fill(null);
+    this.inventoryStart = inventoryStart;
+    this.inventoryEnd = inventoryStart + 36;
+    this.hotbarStart = this.inventoryEnd - 9;
+    this.craftingResultSlot = -1;
+    this.requiresConfirmation = false;
+    this.selectedItem = null;
+  }
+  updateSlot(i, item) {
+    const alt = this.slots[i];
+    if (alt === item) return;
+    // Gleiches Item kann im Inventar und im offenen Fenster stecken (andere Slotnummer):
+    // dann eine flache Kopie mit eigener Slotnummer verwenden
+    if (item && item.slot != null && item.slot !== i) item = { ...item, slot: i };
+    else if (item) item.slot = i;
+    if (alt && item && alt._roh === item._roh) return;
+    this.slots[i] = item;
+    this.emit('updateSlot', i, alt, item);
+  }
+  items() { return this.slots.slice(this.inventoryStart, this.inventoryEnd).filter(Boolean); }
+  containerItems() { return this.slots.slice(0, this.inventoryStart).filter(Boolean); }
+  emptySlotCount() { return this.slots.slice(this.inventoryStart, this.inventoryEnd).filter(s => !s).length; }
+  firstEmptyInventorySlot() { for (let i = this.inventoryStart; i < this.inventoryEnd; i++) if (!this.slots[i]) return i; return null; }
+  count(typ) { return this.items().filter(i => i.type === typ || i.name === typ).reduce((a, i) => a + i.count, 0); }
+}
+
+// ---------- der Bot ----------
+class BedrockBot extends EventEmitter {
+  constructor(opts) {
+    super();
+    this.setMaxListeners(100);
+    this.edition = 'bedrock';
+    this.opts = opts;
+    this.username = opts.username || '';
+    this.version = 'bedrock';
+    this.majorVersion = 'bedrock';
+    this.registry = opts.javaRegistry || null;
+    this.entity = { position: new Vec3(0, 0, 0), velocity: new Vec3(0, 0, 0), yaw: 0, pitch: 0, eyeHeight: AUGENHOEHE, height: 1.8, onGround: true, isCollidedHorizontally: false, id: 0 };
+    this.entities = {};
+    this.health = 20;
+    this.food = 20;
+    this.foodSaturation = 5;
+    this.experience = { level: 0, points: 0, progress: 0 };
+    this.game = { gameMode: 'survival', dimension: 'overworld', difficulty: 'normal', levelType: 'default' };
+    this.time = { timeOfDay: 0, day: 0, age: 0 };
+    this.isRaining = false;
+    this.players = {};
+    this.player = { username: this.username, ping: 0, uuid: null, entity: this.entity };
+    this.quickBarSlot = 0;
+    this.heldItem = null;
+    this.currentWindow = null;
+    this.inventory = new Fenster(0, 'minecraft:inventory', 'Inventar', 46, 9);
+    this.isAlive = true;
+    this.spawnPoint = null;
+
+    // Platzhalter, damit Panel-Code, der auf _client zugreift, nicht abstürzt
+    const self = this;
+    this._client = Object.assign(new EventEmitter(), {
+      state: 'play',
+      write() {},
+      socket: { get destroyed() { return self._beendet; }, get writableEnded() { return self._beendet; }, destroy() { self.quit('Socket geschlossen'); } }
+    });
+    this._client.setMaxListeners(50);
+
+    this._beendet = false;
+    this._itemNamen = new Map();    // network_id -> 'minecraft:xyz'
+    this._kistenNamen = new Map();  // "x,y,z" -> CustomName
+    this._inhalt = new Map();       // window_id -> letzte inventory_content-Liste (roh)
+    this._roh = { inventory: new Array(36).fill(null), armor: new Array(4).fill(null), offhand: [null], cursor: null, container: [] };
+    this._anfrageId = -1;
+    this._wartend = new Map();      // request_id -> resolve
+    this._fensterTyp = null;
+    this._itemCache = new WeakMap(); // Rohdaten -> Item (gleiche Objekte = keine Schein-Aenderungen)
+
+    this._starten().catch(err => this._fehler(err));
+  }
+
+  // ---------- Verbindung ----------
+  async _starten() {
+    let bedrock;
+    try {
+      raknetPatchen();
+      bedrock = require('bedrock-protocol');
+    } catch (err) {
+      throw new Error('Bedrock-Unterstützung ist nicht installiert (' + err.message.split('\n')[0] + '). Im Panel-Ordner einmal "npm install" ausführen.');
+    }
+    const o = this.opts;
+
+    let version = o.version || null;
+    if (!version) {
+      const info = await bedrockPing(o.host, o.port, 5000);
+      const wahl = versionFuerProtokoll(info.protocol);
+      if (!wahl.version) throw new Error(wahl.fehler);
+      if (wahl.warnung) console.warn('[BEDROCK] ' + wahl.warnung);
+      version = wahl.version;
+      this.serverInfo = info;
+    }
+    if (this._beendet) return;
+    this.version = 'bedrock ' + version;
+
+    const c = bedrock.createClient({
+      host: o.host,
+      port: o.port,
+      username: o.username,
+      offline: !!o.offline,
+      profilesFolder: o.profilesFolder,
+      onMsaCode: o.onMsaCode,
+      version,
+      transport: 'raknet',
+      raknetBackend: 'jsp-raknet',
+      useRaknetWorkers: false,
+      skipPing: true,
+      followPort: false,
+      connectTimeout: o.connectTimeout || 20000,
+      viewDistance: 2,
+      conLog: null
+    });
+    this.client = c;
+
+    c.on('join', () => { this.emit('login'); this._lebenszeichen(); });
+    c.on('spawn', () => this._gespawnt());
+    c.on('packet', () => this._lebenszeichen());
+    c.on('disconnect', p => {
+      const grund = ohneFormat(p?.message || p?.reason || 'Vom Server getrennt');
+      this._kickGrund = grund;
+      this.emit('kicked', JSON.stringify({ text: grund }), true);
+    });
+    c.on('error', err => this._fehler(err));
+    c.on('close', () => this._ende(this._kickGrund || 'Verbindung geschlossen'));
+
+    c.on('start_game', p => this._startGame(p));
+    c.on('item_registry', p => this._itemRegistry(p.itemstates));
+    c.on('text', p => this._text(p));
+    c.on('update_attributes', p => this._attribute(p));
+    c.on('set_health', p => { if (typeof p.health === 'number') this._gesundheit(p.health); });
+    c.on('move_player', p => this._bewegung(p));
+    c.on('set_time', p => { this.time.age = p.time; this.time.timeOfDay = ((p.time % 24000) + 24000) % 24000; this.time.day = Math.floor(p.time / 24000); });
+    c.on('level_event', p => { if (p.event === 'start_rain') this.isRaining = true; if (p.event === 'stop_rain') this.isRaining = false; });
+    c.on('change_dimension', p => { this.game.dimension = String(p.dimension || 'overworld'); this.emit('game'); });
+    c.on('set_player_game_type', p => { this.game.gameMode = String(p.gamemode || this.game.gameMode); this.emit('game'); });
+    c.on('player_list', p => this._spielerliste(p));
+    c.on('respawn', p => this._respawn(p));
+
+    c.on('inventory_content', p => this._inventarInhalt(p));
+    c.on('inventory_slot', p => this._inventarSlot(p));
+    c.on('container_open', p => this._fensterAuf(p));
+    c.on('container_close', p => this._fensterZu(p));
+    c.on('block_entity_data', p => this._kistenName(p));
+    c.on('item_stack_response', p => this._stackAntwort(p));
+    c.on('player_hotbar', p => { if (typeof p.selected_slot === 'number') this._hotbarGewaehlt(p.selected_slot); });
+    c.on('mob_equipment', p => { if (String(p.runtime_entity_id) === String(this._runtimeId) && typeof p.selected_slot === 'number') this._hotbarGewaehlt(p.selected_slot); });
+  }
+
+  _lebenszeichen() {
+    const jetzt = Date.now();
+    if (this._letztesLeben && jetzt - this._letztesLeben < 5000) return;
+    this._letztesLeben = jetzt;
+    this._client.emit('keep_alive', {});
+  }
+
+  _fehler(err) {
+    if (this._beendet) return;
+    const msg = err?.message || String(err);
+    this.emit('error', err instanceof Error ? err : new Error(msg));
+    // Fehler vor dem Verbinden: es kommt kein 'close' -> selbst beenden
+    if (!this.client || !this._gespawntJe) setTimeout(() => this._ende(msg), 50);
+  }
+
+  _ende(grund) {
+    if (this._beendet) return;
+    this._beendet = true;
+    for (const [, w] of this._wartend) w.resolve(false);
+    this._wartend.clear();
+    try { this.client?.close(); } catch {}
+    this.emit('end', grund);
+  }
+
+  quit(grund) {
+    if (this._beendet) return;
+    try { this.client?.disconnect?.(grund || 'disconnect'); } catch {}
+    setTimeout(() => this._ende(grund || 'Beendet'), 300);
+  }
+  end(grund) { this.quit(grund); }
+
+  // ---------- Spielstart ----------
+  _startGame(p) {
+    this._runtimeId = p.runtime_entity_id;
+    this._uniqueId = p.entity_id;
+    this.entity.id = Number(p.runtime_entity_id) || 0;
+    if (p.player_position) this.entity.position = new Vec3(p.player_position.x, p.player_position.y - AUGENHOEHE, p.player_position.z);
+    this.game.gameMode = String(p.player_gamemode || 'survival');
+    this.game.dimension = String(p.dimension || 'overworld');
+    if (p.itemstates) this._itemRegistry(p.itemstates);
+  }
+
+  _itemRegistry(liste) {
+    for (const s of liste || []) this._itemNamen.set(s.runtime_id, s.name);
+  }
+
+  _gespawnt() {
+    this._gespawntJe = true;
+    // Eigener Name, wie ihn der Java-Server sieht (Geyser setzt oft einen Punkt davor)
+    if (!this.username) this.username = this.client?.profile?.name || this.opts.username || '';
+    this.player.username = this.username;
+    this.emit('spawn');
+    this.emit('health');
+  }
+
+  _respawn(p) {
+    // Bedrock-Respawn-Ablauf: Server schickt state 1 -> Client antwortet mit state 2
+    if (p.position) this.entity.position = new Vec3(p.position.x, p.position.y - AUGENHOEHE, p.position.z);
+    // state 0 = Server sucht Platz, 1 = Server bereit, 2 = Client bereit
+    if (p.state === 1 && !this.isAlive) {
+      try { this.client.queue('respawn', { position: p.position, state: 2, runtime_entity_id: this._runtimeId }); } catch {}
+    }
+  }
+
+  _wiederbeleben(versuch) {
+    clearTimeout(this._wiederTimer);
+    if (this.isAlive || this._beendet || versuch > 10) return;
+    this._wiederTimer = setTimeout(() => {
+      if (this.isAlive || this._beendet) return;
+      const pos = this.entity.position;
+      try { this.client.queue('respawn', { position: { x: pos.x, y: pos.y + AUGENHOEHE, z: pos.z }, state: 2, runtime_entity_id: this._runtimeId }); } catch {}
+      this._wiederbeleben(versuch + 1);
+    }, versuch === 0 ? 1200 : 4000);
+  }
+
+  // Wie mineflayer: nach dem Tod neu spawnen
+  respawn() {
+    try { this.client.queue('player_action', { runtime_entity_id: this._runtimeId, action: 'respawn', position: { x: 0, y: 0, z: 0 }, result_position: { x: 0, y: 0, z: 0 }, face: -1 }); } catch {}
+  }
+
+  _attribute(p) {
+    if (String(p.runtime_entity_id) !== String(this._runtimeId)) return;
+    let gesundheit = null;
+    for (const a of p.attributes || []) {
+      if (a.name === 'minecraft:health') gesundheit = a.current;
+      if (a.name === 'minecraft:player.hunger') this.food = Math.round(a.current);
+      if (a.name === 'minecraft:player.saturation') this.foodSaturation = a.current;
+      if (a.name === 'minecraft:player.level') this.experience.level = Math.round(a.current);
+      if (a.name === 'minecraft:player.experience') this.experience.progress = a.current;
+    }
+    if (gesundheit !== null) this._gesundheit(gesundheit);
+    else this.emit('health');
+  }
+
+  _gesundheit(wert) {
+    const vorher = this.health;
+    this.health = wert;
+    this.emit('health');
+    if (wert < vorher) this.emit('entityHurt', this.entity);
+    if (wert <= 0 && this.isAlive) {
+      this.isAlive = false;
+      this.emit('death');
+      // Wie mineflayer: automatisch wiederbeleben (Bedrock: "Client bereit" schicken)
+      this._wiederbeleben(0);
+    } else if (wert > 0 && !this.isAlive) {
+      this.isAlive = true;
+      this.emit('respawn');
+    }
+  }
+
+  _bewegung(p) {
+    if (String(p.runtime_id) !== String(this._runtimeId)) return;
+    this.entity.position = new Vec3(p.position.x, p.position.y - AUGENHOEHE, p.position.z);
+    this.entity.yaw = p.yaw;
+    this.entity.pitch = p.pitch;
+    this.entity.onGround = !!p.on_ground;
+    this.emit('move');
+  }
+
+  _spielerliste(p) {
+    for (const r of p.records?.records || []) {
+      if (p.records.type === 'add') {
+        const s = { username: r.username, uuid: r.uuid, ping: 0, entity: null, xuid: r.xbox_user_id };
+        const neu = !this.players[r.username];
+        this.players[r.username] = s;
+        if (String(r.entity_unique_id) === String(this._uniqueId) && r.username) {
+          this.username = r.username;
+          this.player.username = r.username;
+          this.player.uuid = r.uuid;
+        }
+        if (neu) this.emit('playerJoined', s);
+      } else {
+        const name = Object.keys(this.players).find(n => this.players[n].uuid === r.uuid);
+        if (name) { const s = this.players[name]; delete this.players[name]; this.emit('playerLeft', s); }
+      }
+    }
+  }
+
+  // ---------- Chat ----------
+  _text(p) {
+    let roh = p.message || '';
+    if (/^geyseropt:/.test(roh)) return; // Geysers Angriffs-Abklingzeit u.ae.
+    if ((p.type === 'translation' || p.type === 'popup' || p.type === 'jukebox_popup') && Array.isArray(p.parameters)) {
+      let i = 0;
+      roh = roh.replace(/%(?:\d+\$)?s/g, () => p.parameters[i++] ?? '');
+    }
+    if ((p.type === 'chat' || p.type === 'whisper' || p.type === 'announcement') && p.source_name) {
+      roh = `<${p.source_name}> ${roh}`;
+    }
+    if (p.type === 'json' || p.type === 'json_whisper' || p.type === 'json_announcement') {
+      try {
+        const j = JSON.parse(roh);
+        roh = (j.rawtext || []).map(t => t.text || '').join('');
+      } catch {}
+    }
+    const position = p.type === 'tip' || p.type === 'popup' || p.type === 'jukebox_popup' ? 'game_info' : p.type === 'chat' ? 'chat' : 'system';
+    let msg;
+    try {
+      const ChatMessage = this.opts.ChatMessage;
+      msg = new ChatMessage(legacyZuKomponente(roh));
+    } catch {
+      msg = { toString: () => ohneFormat(roh), toMotd: () => roh, toAnsi: () => ohneFormat(roh), json: { text: ohneFormat(roh) } };
+    }
+    this.emit('message', msg, position, null);
+    this.emit('messagestr', ohneFormat(roh), position, msg);
+  }
+
+  chat(nachricht) {
+    if (!this.client || this._beendet) return;
+    const text = String(nachricht);
+    if (text.startsWith('/')) {
+      this.client.queue('command_request', {
+        command: text,
+        origin: { type: 'player', uuid: this.player.uuid || this.client.profile?.uuid || '00000000-0000-0000-0000-000000000000', request_id: '', player_entity_id: 0n },
+        internal: false,
+        version: '52'
+      });
+      return;
+    }
+    this.client.queue('text', {
+      needs_translation: false,
+      category: 'authored',
+      type: 'chat',
+      source_name: this.username,
+      message: text,
+      xuid: this.client.profile?.xuid ? String(this.client.profile.xuid) : '',
+      platform_chat_id: '',
+      has_filtered_message: false
+    });
+  }
+
+  whisper(name, text) { this.chat(`/msg ${name} ${text}`); }
+
+  // ---------- Items ----------
+  _itemAusRoh(r) {
+    if (!r || !r.network_id || !r.count) return null;
+    const schon = this._itemCache.get(r);
+    if (schon) return schon;
+    const it = this._itemBauen(r);
+    this._itemCache.set(r, it);
+    return it;
+  }
+
+  _itemBauen(r) {
+    const voll = this._itemNamen.get(r.network_id) || 'minecraft:unknown';
+    const name = voll.replace(/^minecraft:/, '');
+    const nbt = r.extra?.nbt?.nbt?.value || null;
+    const display = nbt?.display?.value || null;
+    const reg = this.registry?.itemsByName?.[name] || null;
+    let customLore = null;
+    try { const l = display?.Lore?.value?.value; if (Array.isArray(l)) customLore = l; } catch {}
+    let enchants = [];
+    try { const e = nbt?.ench?.value?.value; if (Array.isArray(e)) enchants = e.map(x => ({ name: String(x.id?.value ?? ''), lvl: x.lvl?.value || 1 })); } catch {}
+    return {
+      type: reg ? reg.id : -1,
+      name,
+      count: r.count,
+      metadata: r.metadata || 0,
+      displayName: reg ? reg.displayName : name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+      stackSize: reg ? reg.stackSize : 64,
+      maxDurability: reg?.maxDurability || null,
+      durabilityUsed: typeof nbt?.Damage?.value === 'number' ? nbt.Damage.value : 0,
+      customName: display?.Name?.value || null,
+      customLore,
+      enchants,
+      nbt: null,
+      slot: null,
+      _stackId: r.has_stack_id ? (r.stack_id?.id ?? r.stack_id ?? 0) : 0,
+      _roh: r
+    };
+  }
+
+  _hotbarGewaehlt(n) {
+    if (n < 0 || n > 8) return;
+    this.quickBarSlot = n;
+    this._heldAktualisieren();
+  }
+
+  _heldAktualisieren() {
+    const neu = this.inventory.slots[36 + this.quickBarSlot] || null;
+    const gleich = (x, y) => x === y || (x && y && x._roh === y._roh);
+    if (!gleich(neu, this.heldItem)) {
+      this.heldItem = neu;
+      this.emit('heldItemChanged', neu);
+    }
+  }
+
+  // Bedrock-Inventar (0-8 Hotbar, 9-35 Rest) -> Java-Inventarslots (36-44, 9-35)
+  _invJava(i) { return i < 9 ? 36 + i : i; }
+
+  _inventarAufbauen() {
+    const inv = this.inventory;
+    const r = this._roh;
+    for (let i = 0; i < 36; i++) inv.updateSlot(this._invJava(i), this._itemAusRoh(r.inventory[i]));
+    for (let i = 0; i < 4; i++) inv.updateSlot(5 + i, this._itemAusRoh(r.armor[i]));
+    inv.updateSlot(45, this._itemAusRoh(r.offhand[0]));
+    inv.selectedItem = this._itemAusRoh(r.cursor);
+    this._heldAktualisieren();
+    if (this.currentWindow) this._fensterSpiegeln();
+  }
+
+  // Offenes Fenster: Container-Teil + Spielerinventar wie bei Java
+  _fensterSpiegeln() {
+    const w = this.currentWindow;
+    if (!w) return;
+    const n = w.inventoryStart;
+    for (let i = 0; i < n; i++) w.updateSlot(i, this._itemAusRoh(this._roh.container[i]));
+    for (let i = 9; i < 36; i++) w.updateSlot(n + i - 9, this._itemAusRoh(this._roh.inventory[i]));
+    for (let i = 0; i < 9; i++) w.updateSlot(n + 27 + i, this._itemAusRoh(this._roh.inventory[i]));
+    w.selectedItem = this._itemAusRoh(this._roh.cursor);
+  }
+
+  _inventarInhalt(p) {
+    const id = p.window_id;
+    const liste = p.input || [];
+    if (id === 'inventory' || id === 0) this._roh.inventory = liste.slice(0, 36).concat(new Array(Math.max(0, 36 - liste.length)).fill(null));
+    else if (id === 'armor' || id === 120) this._roh.armor = liste.slice(0, 4);
+    else if (id === 'offhand' || id === 119) this._roh.offhand = liste.slice(0, 1);
+    else if (id === 'ui' || id === 124) { this._roh.cursor = liste[0] || null; }
+    else {
+      this._inhalt.set(String(id), liste);
+      if (this.currentWindow && String(this.currentWindow.id) === String(id)) {
+        this._roh.container = liste;
+        if (liste.length !== this.currentWindow.inventoryStart) this._fensterNeuGroesse(liste.length);
+      }
+    }
+    this._inventarAufbauen();
+  }
+
+  _inventarSlot(p) {
+    const id = p.window_id;
+    if (id === 'inventory' || id === 0) this._roh.inventory[p.slot] = p.item;
+    else if (id === 'armor' || id === 120) this._roh.armor[p.slot] = p.item;
+    else if (id === 'offhand' || id === 119) this._roh.offhand[0] = p.item;
+    else if (id === 'ui' || id === 124) { if (p.slot === 0) this._roh.cursor = p.item; else return; }
+    else {
+      const liste = this._inhalt.get(String(id)) || [];
+      liste[p.slot] = p.item;
+      this._inhalt.set(String(id), liste);
+      if (this.currentWindow && String(this.currentWindow.id) === String(id)) this._roh.container[p.slot] = p.item;
+    }
+    this._inventarAufbauen();
+  }
+
+  _kistenName(p) {
+    const n = p.nbt?.value?.CustomName?.value;
+    if (n !== undefined) this._kistenNamen.set(`${p.position.x},${p.position.y},${p.position.z}`, n);
+  }
+
+  // Bedrock: Klicks im eigenen Inventar gehen nur, wenn es "offen" ist.
+  // Vor dem Klick öffnen, nach kurzer Ruhe wieder schließen.
+  async _inventarOeffnen() {
+    clearTimeout(this._invZuTimer);
+    this._invZuTimer = setTimeout(() => this._inventarSchliessen(), 2000);
+    if (this._invOffen) return true;
+    const ok = await new Promise(resolve => {
+      const t = setTimeout(() => { this._invWarter = null; resolve(false); }, 1500);
+      this._invWarter = () => { clearTimeout(t); this._invWarter = null; resolve(true); };
+      try { this.client.queue('interact', { action_id: 'open_inventory', target_entity_id: this._runtimeId, has_position: false }); } catch { clearTimeout(t); resolve(false); }
+    });
+    this._invOffen = ok;
+    return ok;
+  }
+
+  _inventarSchliessen() {
+    clearTimeout(this._invZuTimer);
+    if (!this._invOffen) return;
+    this._invOffen = false;
+    try { this.client.queue('container_close', { window_id: 'inventory', window_type: 'inventory', server: false }); } catch {}
+  }
+
+  _fensterAuf(p) {
+    const id = p.window_id;
+    if (id === 'inventory' || p.window_type === 'inventory') {
+      this._invOffen = true;
+      if (this._invWarter) this._invWarter();
+      return;
+    }
+    // Ein echtes Fenster ersetzt das geöffnete Inventar
+    this._invOffen = false;
+    clearTimeout(this._invZuTimer);
+    // Spielerinventar/Rüstung usw. sind keine eigenen Fenster
+    if (typeof id === 'string' && id !== 'first' && id !== 'last' && !/^\d+$/.test(id)) return;
+    const liste = this._inhalt.get(String(id)) || [];
+    const groesse = liste.length || (p.window_type === 'hopper' ? 5 : p.window_type === 'dispenser' || p.window_type === 'dropper' ? 9 : 27);
+    const name = this._kistenNamen.get(`${p.coordinates.x},${p.coordinates.y},${p.coordinates.z}`);
+    const titel = titelSaeubern(name || '');
+    const javaTyp = p.window_type === 'hopper' ? 'minecraft:hopper'
+      : (p.window_type === 'dispenser' || p.window_type === 'dropper') ? 'minecraft:generic_3x3'
+        : `minecraft:generic_9x${Math.max(1, Math.ceil(groesse / 9))}`;
+    const w = new Fenster(id, javaTyp, JSON.stringify(legacyZuKomponente(titel)), groesse + 36, groesse);
+    w._bedrockTyp = p.window_type;
+    w._slotTyp = p.window_type === 'hopper' ? 'container' : p.window_type === 'dispenser' || p.window_type === 'dropper' ? 'container' : 'container';
+    this._roh.container = liste;
+    this.currentWindow = w;
+    this._fensterSpiegeln();
+    this.emit('windowOpen', w);
+  }
+
+  _fensterNeuGroesse(n) {
+    const alt = this.currentWindow;
+    const w = new Fenster(alt.id, `minecraft:generic_9x${Math.max(1, Math.ceil(n / 9))}`, alt.title, n + 36, n);
+    w._bedrockTyp = alt._bedrockTyp;
+    w._slotTyp = alt._slotTyp;
+    this.currentWindow = w;
+  }
+
+  _fensterZu(p) {
+    if (p.window_id === 'inventory' || p.window_type === 'inventory') { this._invOffen = false; return; }
+    const w = this.currentWindow;
+    if (!w || String(w.id) !== String(p.window_id)) return;
+    this.currentWindow = null;
+    this.emit('windowClose', w);
+  }
+
+  closeWindow(w) {
+    const fenster = w || this.currentWindow;
+    if (!fenster || fenster === this.inventory) { this._inventarSchliessen(); return Promise.resolve(); }
+    try { this.client.queue('container_close', { window_id: fenster.id, window_type: fenster._bedrockTyp || 'container', server: false }); } catch {}
+    if (this.currentWindow === fenster) {
+      this.currentWindow = null;
+      this.emit('windowClose', fenster);
+    }
+    return Promise.resolve();
+  }
+
+  // Java-Slot im aktuellen Fenster -> Bedrock-Slot { typ, slot, roh }
+  _bedrockSlot(fenster, javaSlot) {
+    if (fenster && fenster !== this.inventory) {
+      const n = fenster.inventoryStart;
+      if (javaSlot < n) return { typ: fenster._slotTyp || 'container', slot: javaSlot, liste: 'container', index: javaSlot };
+      const i = javaSlot - n;
+      if (i < 27) return { typ: 'inventory', slot: 9 + i, liste: 'inventory', index: 9 + i };
+      if (i < 36) return { typ: 'hotbar', slot: i - 27, liste: 'inventory', index: i - 27 };
+      return null;
+    }
+    if (javaSlot >= 9 && javaSlot <= 35) return { typ: 'inventory', slot: javaSlot, liste: 'inventory', index: javaSlot };
+    if (javaSlot >= 36 && javaSlot <= 44) return { typ: 'hotbar', slot: javaSlot - 36, liste: 'inventory', index: javaSlot - 36 };
+    if (javaSlot >= 5 && javaSlot <= 8) return { typ: 'armor', slot: javaSlot - 5, liste: 'armor', index: javaSlot - 5 };
+    if (javaSlot === 45) return { typ: 'offhand', slot: 0, liste: 'offhand', index: 0 };
+    return null;
+  }
+
+  _rohAn(b) { return b ? (this._roh[b.liste] || [])[b.index] || null : null; }
+  _stackId(r) { return r && r.network_id && r.count ? (r.stack_id?.id ?? r.stack_id ?? 0) : 0; }
+  _info(b) { return { slot_type: { container_id: b.typ }, slot: b.slot, stack_id: this._stackId(this._rohAn(b)) }; }
+  _cursorInfo() { return { slot_type: { container_id: 'cursor' }, slot: 0, stack_id: this._stackId(this._roh.cursor) }; }
+
+  _anfrage(aktionen) {
+    const id = this._anfrageId;
+    this._anfrageId -= 2;
+    return new Promise(resolve => {
+      const t = setTimeout(() => { this._wartend.delete(id); resolve(false); }, 2500);
+      this._wartend.set(id, { resolve: ok => { clearTimeout(t); resolve(ok); } });
+      try {
+        this.client.queue('item_stack_request', { requests: [{ request_id: id, actions: aktionen, custom_names: [], cause: -1 }] });
+      } catch (err) {
+        clearTimeout(t);
+        this._wartend.delete(id);
+        resolve(false);
+      }
+    });
+  }
+
+  _stackAntwort(p) {
+    for (const r of p.responses || []) {
+      const w = this._wartend.get(r.request_id);
+      if (r.status === 'ok') {
+        // Neue Stack-IDs und Mengen übernehmen (Item-Art bleibt, Geyser schickt gleich den vollen Stand)
+        for (const c of r.containers || []) {
+          const typ = c.slot_type?.container_id;
+          for (const s of c.slots || []) {
+            let liste = null, index = s.slot;
+            if (typ === 'cursor') { liste = 'cursor'; }
+            else if (typ === 'inventory' || typ === 'hotbar' || typ === 'hotbar_and_inventory') liste = 'inventory';
+            else if (typ === 'armor') liste = 'armor';
+            else if (typ === 'offhand') liste = 'offhand';
+            else liste = 'container';
+            const alt = liste === 'cursor' ? this._roh.cursor : (this._roh[liste] || [])[index];
+            const neu = s.count > 0 && alt ? { ...alt, count: s.count, has_stack_id: true, stack_id: s.item_stack_id } : null;
+            if (liste === 'cursor') this._roh.cursor = neu; else if (this._roh[liste]) this._roh[liste][index] = neu;
+          }
+        }
+        this._inventarAufbauen();
+      }
+      if (w) { this._wartend.delete(r.request_id); w.resolve(r.status === 'ok'); }
+    }
+  }
+
+  // Lokale Vorhersage, damit direkt folgende Klicks mit dem richtigen Stand arbeiten
+  _setzen(b, roh) {
+    if (!b) this._roh.cursor = roh;
+    else if (this._roh[b.liste]) this._roh[b.liste][b.index] = roh;
+  }
+
+  _zielFuerShift(fenster, javaSlot, roh) {
+    const gleich = x => x && x.network_id === roh.network_id && x.metadata === roh.metadata && x.count < 64;
+    const leer = x => !x || !x.network_id || !x.count;
+    const ziele = [];
+    if (fenster && fenster !== this.inventory) {
+      const n = fenster.inventoryStart;
+      if (javaSlot < n) {
+        // Container -> Inventar (Java füllt von hinten: Hotbar zuerst)
+        for (let j = n + 35; j >= n; j--) ziele.push(j);
+      } else {
+        for (let j = 0; j < n; j++) ziele.push(j);
+      }
+    } else if (javaSlot >= 36) { for (let j = 9; j <= 35; j++) ziele.push(j); } else { for (let j = 36; j <= 44; j++) ziele.push(j); }
+    const bs = ziele.map(j => this._bedrockSlot(fenster, j)).filter(Boolean);
+    return bs.find(b => gleich(this._rohAn(b))) || bs.find(b => leer(this._rohAn(b))) || null;
+  }
+
+  // Wie mineflayer: clickWindow(slot, mouseButton, mode)
+  // mode 0 = Klick, 1 = Shift-Klick, 2 = Zifferntaste, 4 = Werfen
+  async clickWindow(javaSlot, mouseButton = 0, mode = 0) {
+    if (!this.client || this._beendet) throw new Error('Bot ist nicht verbunden');
+    const fenster = this.currentWindow || this.inventory;
+    if (mode === 6) throw new Error('Doppelklick gibt es bei Bedrock nicht');
+
+    if (javaSlot === -999) {
+      if (fenster === this.inventory) await this._inventarOeffnen();
+      // Klick ausserhalb: Cursor werfen
+      const c = this._roh.cursor;
+      if (!c) return;
+      const anzahl = mouseButton === 1 ? 1 : c.count;
+      const ok = await this._anfrage([{ type_id: 'drop', count: anzahl, source: this._cursorInfo(), randomly: false }]);
+      if (ok) this._setzen(null, anzahl >= c.count ? null : { ...c, count: c.count - anzahl });
+      return;
+    }
+
+    const b = this._bedrockSlot(fenster, javaSlot);
+    if (!b) throw new Error(`Slot ${javaSlot} gibt es bei Bedrock nicht`);
+    if (fenster === this.inventory && !(await this._inventarOeffnen())) throw new Error('Inventar ließ sich nicht öffnen');
+    const roh = this._rohAn(b);
+    const cursor = this._roh.cursor;
+
+    if (mode === 4) {
+      if (!roh) return;
+      const anzahl = mouseButton === 1 ? roh.count : 1;
+      const anfrage = this._anfrage([{ type_id: 'drop', count: anzahl, source: this._info(b), randomly: false }]);
+      this._setzen(b, anzahl >= roh.count ? null : { ...roh, count: roh.count - anzahl });
+      this._inventarAufbauen();
+      return anfrage;
+    }
+
+    if (mode === 2) {
+      const ziel = this._bedrockSlot(this.currentWindow || this.inventory, (fenster === this.inventory ? 36 : fenster.inventoryStart + 27) + mouseButton);
+      if (!ziel) return;
+      await this._anfrage([{ type_id: 'swap', source: this._info(b), destination: this._info(ziel) }]);
+      return;
+    }
+
+    if (mode === 1) {
+      if (!roh) return;
+      const ziel = this._zielFuerShift(fenster, javaSlot, roh);
+      if (!ziel) return;
+      const zielRoh = this._rohAn(ziel);
+      const platz = zielRoh ? Math.max(0, 64 - zielRoh.count) : roh.count;
+      const anzahl = Math.min(roh.count, platz);
+      if (!anzahl) return;
+      const anfrage = this._anfrage([{ type_id: 'place', count: anzahl, source: this._info(b), destination: this._info(ziel) }]);
+      this._verschieben(b, ziel, anzahl);
+      return anfrage;
+    }
+
+    // mode 0: normaler Links-/Rechtsklick über den Cursor
+    if (!cursor) {
+      if (!roh) {
+        // Leerer Slot, leerer Cursor: Java schickt trotzdem einen Klick, Bedrock kann das nicht
+        return;
+      }
+      const anzahl = mouseButton === 1 ? Math.ceil(roh.count / 2) : roh.count;
+      const anfrage = this._anfrage([{ type_id: 'take', count: anzahl, source: this._info(b), destination: this._cursorInfo() }]);
+      this._verschieben(b, null, anzahl);
+      return anfrage;
+    }
+    if (!roh || (roh.network_id === cursor.network_id && roh.metadata === cursor.metadata)) {
+      const platz = roh ? Math.max(0, 64 - roh.count) : cursor.count;
+      const anzahl = Math.min(mouseButton === 1 ? 1 : cursor.count, platz);
+      if (!anzahl) return;
+      const anfrage = this._anfrage([{ type_id: 'place', count: anzahl, source: this._cursorInfo(), destination: this._info(b) }]);
+      this._verschieben(null, b, anzahl);
+      return anfrage;
+    }
+    const anfrage = this._anfrage([{ type_id: 'swap', source: this._cursorInfo(), destination: this._info(b) }]);
+    this._setzen(b, cursor);
+    this._setzen(null, roh);
+    this._inventarAufbauen();
+    return anfrage;
+  }
+
+  // Vorhersage: anzahl Items von a nach z (null = Cursor)
+  _verschieben(a, z, anzahl) {
+    const quelle = a ? this._rohAn(a) : this._roh.cursor;
+    if (!quelle) return;
+    const ziel = z ? this._rohAn(z) : this._roh.cursor;
+    const rest = quelle.count - anzahl;
+    this._setzen(a, rest > 0 ? { ...quelle, count: rest } : null);
+    this._setzen(z, ziel ? { ...ziel, count: ziel.count + anzahl } : { ...quelle, count: anzahl });
+    this._inventarAufbauen();
+  }
+
+  // mineflayer-Kompatibilität
+  simpleClick = {
+    leftMouse: slot => this.clickWindow(slot, 0, 0),
+    rightMouse: slot => this.clickWindow(slot, 1, 0)
+  };
+
+  async moveSlotItem(von, nach) {
+    await this.clickWindow(von, 0, 0);
+    await this.clickWindow(nach, 0, 0);
+  }
+
+  async tossStack(item) {
+    if (!item || item.slot == null) return;
+    await this.clickWindow(item.slot, 1, 4);
+  }
+
+  async toss(itemType, metadata, anzahl) {
+    const it = this.inventory.items().find(i => i.type === itemType || i.name === itemType);
+    if (!it) return;
+    if (anzahl == null || anzahl >= it.count) return this.tossStack(it);
+    for (let i = 0; i < anzahl; i++) await this.clickWindow(it.slot, 0, 4);
+  }
+
+  setQuickBarSlot(n) {
+    if (n < 0 || n > 8 || !this.client) return;
+    this.quickBarSlot = n;
+    const roh = this._roh.inventory[n] || { network_id: 0, count: 0, metadata: 0, has_stack_id: false, block_runtime_id: 0, extra: { has_nbt: 0, can_place_on: [], can_destroy: [] } };
+    try {
+      this.client.queue('mob_equipment', { runtime_entity_id: this._runtimeId, item: roh, slot: n, selected_slot: n, window_id: 'inventory' });
+    } catch {}
+    this._heldAktualisieren();
+  }
+
+  // Für Funktionen, die es bei Bedrock (noch) nicht gibt: nichts tun statt abstürzen
+  setControlState() {}
+  clearControlStates() {}
+  getControlState() { return false; }
+  look(yaw, pitch) { this.entity.yaw = yaw; this.entity.pitch = pitch; return Promise.resolve(); }
+  lookAt() { return Promise.resolve(); }
+  swingArm() {
+    try { this.client.queue('animate', { action_id: 'swing_arm', runtime_entity_id: this._runtimeId, data: 0, has_swing_source: false }); } catch {}
+  }
+  activateItem() {}
+  deactivateItem() {}
+  blockAt() { return null; }
+  blockAtCursor() { return null; }
+  entityAtCursor() { return null; }
+  findBlock() { return null; }
+  findBlocks() { return []; }
+  canDigBlock() { return false; }
+  async dig() { throw new Error('Abbauen geht mit Bedrock-Bots nicht'); }
+  async activateBlock() { throw new Error('Geht mit Bedrock-Bots nicht'); }
+  async activateEntity() { throw new Error('Geht mit Bedrock-Bots nicht'); }
+  async openContainer() { throw new Error('Geht mit Bedrock-Bots nicht'); }
+  attack() {}
+  dismount() {}
+  acceptResourcePack() {}
+  denyResourcePack() {}
+  loadPlugin() {}
+  loadPlugins() {}
+  hasPlugin() { return false; }
+  async tabComplete() { return []; }
+}
+
+function createBedrockBot(opts) {
+  return new BedrockBot(opts);
+}
+
+module.exports = { createBedrockBot, bedrockPing, versionFuerProtokoll, legacyZuKomponente, BedrockBot };
