@@ -526,7 +526,9 @@ function safeReadAccounts() {
         // dessen Microsoft-Anmeldung (Profilordner) mitbenutzt wird
         profile: typeof a.profile === 'string' && validAccountName(a.profile) && a.profile !== a.name ? a.profile : '',
         // Bedrock-Accounts (über Geyser); fehlt das Feld, ist es ein Java-Account
-        ...(a.edition === 'bedrock' ? { edition: 'bedrock' } : {})
+        ...(a.edition === 'bedrock' ? { edition: 'bedrock' } : {}),
+        // Bedrock-Account, der die Microsoft-Anmeldung eines Java-Accounts mitnutzt
+        ...(a.edition === 'bedrock' && typeof a.bedrockVon === 'string' && validAccountName(a.bedrockVon) ? { bedrockVon: a.bedrockVon } : {})
       }))
       .filter(a => validAccountName(a.name) && validEmail(a.email));
   } catch (err) {
@@ -1010,6 +1012,7 @@ function panelAccounts() {
       serverName: srv.name,
       copyOf: acc.profile || '',
       edition: acc.edition === 'bedrock' ? 'bedrock' : 'java',
+      bedrockVon: acc.bedrockVon || '',
       canChangeServer: !active,
       schedule: schedules.get(acc.name) || null,
       deaths: rt ? rt.deaths || 0 : 0,
@@ -3994,6 +3997,51 @@ app.post('/api/accounts/:name/copy', requireAuth, async (req, res) => {
   }
 });
 
+// Zu einem Java-Account einen Bedrock-Account anlegen, der dieselbe
+// Microsoft-Anmeldung nutzt (kein neuer Code nötig)
+app.post('/api/accounts/:name/bedrock', requireAuth, async (req, res) => {
+  const name = accountParam(req, res);
+  if (!name) return;
+  const quelle = getAccount(name);
+  if (!quelle || quelle.edition === 'bedrock') return res.status(400).json({ error: 'Das geht nur bei Java-Accounts.' });
+  const root = authProfileName(quelle);
+  const javaAcc = getAccount(root) || quelle;
+  if (accounts.some(a => a.bedrockVon === javaAcc.name)) {
+    return res.status(400).json({ error: 'Für diesen Account gibt es schon einen Bedrock-Account.' });
+  }
+
+  // Name: <Java-Name>_BE (max. 16 Zeichen), notfalls mit Nummer
+  const basis = javaAcc.name.slice(0, 13) + '_BE';
+  let neu = basis;
+  for (let i = 2; accounts.some(a => a.name.toLowerCase() === neu.toLowerCase()); i++) {
+    neu = javaAcc.name.slice(0, 12 - String(i).length + 1) + '_BE' + i;
+  }
+
+  try {
+    const serverId = String(req.body?.server || '') || javaAcc.server || getServer().id;
+    await addAccount(neu, neu, serverId, 'bedrock');
+    const acc = getAccount(neu);
+    acc.bedrockVon = javaAcc.name;
+    saveAccounts();
+
+    const user = req.user || sessionUser(sidOf(req));
+    if (isLimited(user)) {
+      try {
+        const liste = Array.isArray(user.accounts) ? user.accounts : [];
+        if (!liste.some(n => n.toLowerCase() === neu.toLowerCase())) userStore.update(user.id, { accounts: [...liste, neu] });
+      } catch (err) {
+        console.warn('[BENUTZER] Account konnte nicht zugeordnet werden:', err.message);
+      }
+    }
+
+    pushAccounts();
+    if (req.body?.start === true) startBot(neu).catch(err => console.warn('[BEDROCK] Start fehlgeschlagen:', err.message));
+    res.json({ ok: true, name: neu });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.delete('/api/accounts/:name', requireAuth, async (req, res) => {
   const name = accountParam(req, res);
   if (!name) return;
@@ -4049,6 +4097,7 @@ app.post('/api/accounts/:name/rename', requireAuth, async (req, res) => {
         other.profile = nn;
         other.email = acc.email; // gleicher Login-Name -> gleicher Anmelde-Cache
       }
+      if (other.bedrockVon === old) other.bedrockVon = nn;
     }
 
     for (const m of [accountStatus, reconnectCount]) {
@@ -4905,12 +4954,18 @@ function bedrockJavaDaten() {
 function buildBedrockOptions(account) {
   const srv = getServer(account.server);
   const java = bedrockJavaDaten();
+  // Mit einem Java-Account verknüpft? Dann dessen gespeicherte Microsoft-Anmeldung
+  // mitbenutzen (gleicher Ordner, gleicher Login-Name) -> kein neuer Code nötig.
+  const quelle = account.bedrockVon ? getAccount(account.bedrockVon) : null;
+  const login = quelle && quelle.edition !== 'bedrock'
+    ? { username: quelle.email, ordner: secureProfileDir(authProfileName(quelle)) }
+    : { username: account.email, ordner: path.join(secureProfileDir(authProfileName(account)), 'bedrock') };
+  ensureDir(login.ordner);
   return {
     host: srv.host,
     port: srv.bedrockPort || 19132,
-    username: account.email,
-    // Eigener Ordner: Bedrock braucht andere Microsoft-Tokens als Java
-    profilesFolder: (() => { const d = path.join(secureProfileDir(authProfileName(account)), 'bedrock'); ensureDir(d); return d; })(),
+    username: login.username,
+    profilesFolder: login.ordner,
     javaRegistry: java.registry,
     ChatMessage: java.ChatMessage,
     onMsaCode: data => {
@@ -6058,6 +6113,7 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .acc-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; }
   .bedrock-port-lbl { margin-left: auto; font-size: 11px; white-space: nowrap; }
   .bedrock-port { width: 110px !important; margin: 0 6px !important; padding: 4px 8px !important; font-size: 12px !important; }
+  .bedrock-add { color: #7bd88f !important; border-color: rgba(76,175,80,.35) !important; }
   .ed-badge { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; background: rgba(76,175,80,.16); color: #7bd88f; border: 1px solid rgba(76,175,80,.35); }
   .srv-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 2px 8px 2px 6px;
     border-radius: 999px; background: var(--status-off-bg); color: var(--status-off-text); }
@@ -7737,9 +7793,12 @@ async function stopAllAccounts() {
       '<div class="account-name-line acc-head">' +
         '<button class="acc-fold" data-fold-acc="' + r + '" title="' + (zu ? 'Aufklappen' : 'Einklappen') + '">' + (zu ? '▸' : '▾') + '</button>' +
         '<strong class="acc-fold-name" data-fold-acc="' + r + '">' + r + '</strong>' +
-        (g.items[0].edition === 'bedrock' ? '<span class="ed-badge" title="Bedrock-Account (über Geyser)">Bedrock</span>' : '') +
+        (g.items[0].edition === 'bedrock' ? '<span class="ed-badge" title="Bedrock-Account (über Geyser)' + (g.items[0].bedrockVon ? ' · nutzt die Anmeldung von ' + esc(g.items[0].bedrockVon) : '') + '">Bedrock</span>' : '') +
         '<span class="acc-pills">' + pills + '</span>' +
         '<span class="acc-spacer"></span>' +
+        (g.items[0].edition !== 'bedrock' && !hatBedrock[root]
+          ? btn('bedrock', root, '＋ Bedrock', 'small ghost bedrock-add', 'Bedrock-Account mit derselben Microsoft-Anmeldung hinzufügen (kein neuer Code nötig)')
+          : '') +
         btn('rename', root, '✎', 'icon-btn ghost', 'Umbenennen') +
       '</div>' +
       g.items.map(function (a) { return instHtml(a, root); }).join('') +
@@ -7786,7 +7845,12 @@ async function stopAllAccounts() {
     if (f) toggleAccountFold(f.getAttribute('data-fold-acc'));
   });
 
+  // Java-Accounts, zu denen es schon einen Bedrock-Account gibt
+  var hatBedrock = {};
+
   function renderList(list) {
+    hatBedrock = {};
+    (list || []).forEach(function (a) { if (a.bedrockVon) hatBedrock[a.bedrockVon] = true; });
     var active = document.activeElement;
     if (active && active.tagName === 'INPUT' && accountListEl.contains(active)) {
       pendingList = list; // nicht waehrend des Tippens neu zeichnen
@@ -8506,7 +8570,20 @@ async function stopAllAccounts() {
     else if (act === 'savesched') saveSchedule(u);
     else if (act === 'delsched') deleteSchedule(u);
     else if (act === 'copy') joinOtherServer(u);
+    else if (act === 'bedrock') bedrockHinzufuegen(u);
   });
+
+  function bedrockHinzufuegen(u) {
+    if (!confirm('Zu ' + u + ' einen Bedrock-Account hinzufügen?\n\nEr nutzt dieselbe Microsoft-Anmeldung (kein neuer Code) und joint über Geyser. Dem Konto muss die Bedrock Edition gehören.')) return;
+    fetch('/api/accounts/' + encodeURIComponent(u) + '/bedrock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ start: true }),
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.error) alert(d.error);
+      loadAccounts();
+    });
+  }
 
   function joinOtherServer(u) {
     var sel = document.getElementById('copy-' + u);
