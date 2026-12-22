@@ -61,6 +61,9 @@ einen Punkt vor dem Namen). Beim Anlegen „Bedrock-Account“ wählen und beim 
 eintragen (leer = 19132). Beim ersten Start kommt ein Microsoft-Code wie bei Java – mit dem Konto
 anmelden, dem die Bedrock Edition gehört.
 
+Beide Verbindungsarten werden automatisch erkannt: RakNet (klassisch) und NetherNet (neu, Standard
+bei Geyser 2.12+).
+
 Geht: online bleiben, Chat und Befehle, Inventar, Menüs anklicken, Hotbar, Items werfen.
 Geht nicht: Laufen/WASD, Abbauen, Blöcke benutzen. Shift-Klick und Doppelklick übersetzt Geyser für
 Bedrock-Spieler in normale Klicks.

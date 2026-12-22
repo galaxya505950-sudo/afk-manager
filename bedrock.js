@@ -90,6 +90,66 @@ function bedrockPing(host, port, timeout = 4000) {
   });
 }
 
+// ---------- NetherNet (neue Bedrock-Verbindungsart, Geyser 2.12+) ----------
+// Direkte Server-Verbindung: Anmeldung per HTTP(S) auf dem Bedrock-Port
+//   GET  /v1/join            -> Status (JSON), 404 = kein NetherNet
+//   POST /v1/join/<eigeneId> -> WebRTC-Angebot (SDP) rein, Antwort (SDP) raus
+// Danach läuft alles über WebRTC-Datenkanäle (Bibliothek "nethernet").
+function httpAnfrage({ host, port, secure, method = 'GET', path, body, contentType, accept, timeout = 10000 }) {
+  const mod = require(secure ? 'https' : 'http');
+  return new Promise((resolve, reject) => {
+    const req = mod.request({
+      host, port, method, path,
+      // Geyser/BDS nutzen selbst ausgestellte Zertifikate (wie im Spiel: "beim ersten Mal vertrauen")
+      rejectUnauthorized: false,
+      servername: /^[\d.]+$/.test(host) ? undefined : host,
+      headers: {
+        Accept: accept || 'application/json',
+        ...(body != null ? { 'Content-Type': contentType || 'text/plain', 'Content-Length': Buffer.byteLength(body) } : {})
+      },
+      timeout
+    }, res => {
+      let daten = '';
+      res.setEncoding('utf8');
+      res.on('data', d => { if (daten.length < 200000) daten += d; });
+      res.on('end', () => resolve({ status: res.statusCode, body: daten }));
+    });
+    req.on('timeout', () => req.destroy(new Error('keine Antwort in ' + Math.round(timeout / 1000) + ' s')));
+    req.on('error', reject);
+    if (body != null) req.write(body);
+    req.end();
+  });
+}
+
+function clientInfoQuery(info) {
+  if (!info) return '';
+  return '?version=' + encodeURIComponent(info.version) + '&protocol=' + info.protocol + '&platform=' + (info.platform ?? 7);
+}
+
+// Fragt, ob der Server NetherNet anbietet. Wie Minecraft: erst HTTPS, bei einer
+// Nicht-TLS-Antwort HTTP. Ergebnis: { secure, status }.
+async function netherNetPing(host, port, timeout = 6000) {
+  const versuch = secure => httpAnfrage({ host, port, secure, path: '/v1/join', timeout });
+  let res, secure = true;
+  try {
+    res = await versuch(true);
+  } catch (err) {
+    const code = String(err.code || '') + ' ' + String(err.message || '');
+    // Antwort kam, war aber kein TLS -> HTTP probieren; sonst ist dort gar nichts
+    if (!/EPROTO|wrong version|ssl|tls|ECONNRESET|socket hang up|packet length/i.test(code)) {
+      throw new Error(`NetherNet: ${host}:${port} nicht erreichbar (${err.message})`);
+    }
+    secure = false;
+    res = await versuch(false);
+  }
+  if (res.status === 404) throw new Error(`${host}:${port} bietet kein NetherNet an`);
+  if (res.status === 426) throw new Error(`${host}:${port} verlangt TLS für NetherNet`);
+  if (res.status < 200 || res.status >= 300) throw new Error(`NetherNet-Anfrage an ${host}:${port}: HTTP ${res.status}`);
+  let status = null;
+  try { status = res.body && res.body.trim() ? JSON.parse(res.body) : null; } catch {}
+  return { secure, status };
+}
+
 // Passende bedrock-protocol-Version zum Protokoll des Servers
 function versionFuerProtokoll(protocol) {
   const { Versions, CURRENT_VERSION } = require('bedrock-protocol/src/options');
@@ -230,19 +290,47 @@ class BedrockBot extends EventEmitter {
     }
     const o = this.opts;
 
+    // Verbindungsart: alter Weg (RakNet) oder neuer (NetherNet). Beide gleichzeitig
+    // fragen; RakNet hat Vorrang, weil er ohne WebRTC auskommt.
     let version = o.version || null;
-    if (!version) {
-      const info = await bedrockPing(o.host, o.port, 5000);
-      const wahl = versionFuerProtokoll(info.protocol);
-      if (!wahl.version) throw new Error(wahl.fehler);
-      if (wahl.warnung) console.warn('[BEDROCK] ' + wahl.warnung);
-      version = wahl.version;
-      this.serverInfo = info;
+    let transport = o.transport || null;
+    let netherNet = null;
+    if (!version || !transport) {
+      const [rak, nn] = await Promise.allSettled([
+        transport === 'nethernet' ? Promise.reject(new Error('übersprungen')) : bedrockPing(o.host, o.port, 5000),
+        transport === 'raknet' ? Promise.reject(new Error('übersprungen')) : netherNetPing(o.host, o.port, 6000)
+      ]);
+      let protokoll = null;
+      if (rak.status === 'fulfilled') {
+        transport = 'raknet';
+        protokoll = rak.value.protocol;
+        this.serverInfo = rak.value;
+      } else if (nn.status === 'fulfilled') {
+        transport = 'nethernet';
+        netherNet = nn.value;
+        protokoll = nn.value.status?.protocol || null;
+        this.serverInfo = nn.value.status;
+      } else {
+        throw new Error(`Bedrock-Server ${o.host}:${o.port} antwortet nicht (RakNet: ${rak.reason?.message} | NetherNet: ${nn.reason?.message})`);
+      }
+      if (!version) {
+        if (protokoll) {
+          const wahl = versionFuerProtokoll(protokoll);
+          if (!wahl.version) throw new Error(wahl.fehler);
+          if (wahl.warnung) console.warn('[BEDROCK] ' + wahl.warnung);
+          version = wahl.version;
+        } else {
+          version = require('bedrock-protocol/src/options').CURRENT_VERSION;
+        }
+      }
+    } else if (transport === 'nethernet') {
+      netherNet = await netherNetPing(o.host, o.port, 6000);
     }
     if (this._beendet) return;
     this.version = 'bedrock ' + version;
+    this.transport = transport;
 
-    const c = bedrock.createClient({
+    const basis = {
       host: o.host,
       port: o.port,
       username: o.username,
@@ -250,16 +338,17 @@ class BedrockBot extends EventEmitter {
       profilesFolder: o.profilesFolder,
       onMsaCode: o.onMsaCode,
       version,
-      transport: 'raknet',
-      raknetBackend: 'jsp-raknet',
-      useRaknetWorkers: false,
       skipPing: true,
       followPort: false,
-      connectTimeout: o.connectTimeout || 20000,
+      connectTimeout: o.connectTimeout || 25000,
       viewDistance: 2,
       conLog: null
-    });
+    };
+    const c = transport === 'nethernet'
+      ? bedrock.createClient({ ...basis, transport: 'nethernet', nethernet: { networkId: 1n, signalling: 'http', webrtcBackend: 'werift' } })
+      : bedrock.createClient({ ...basis, transport: 'raknet', raknetBackend: 'jsp-raknet', useRaknetWorkers: false });
     this.client = c;
+    if (transport === 'nethernet') this._netherNetAnmeldung(c, netherNet, version);
 
     c.on('join', () => { this.emit('login'); this._lebenszeichen(); });
     c.on('spawn', () => this._gespawnt());
@@ -293,6 +382,56 @@ class BedrockBot extends EventEmitter {
     c.on('item_stack_response', p => this._stackAntwort(p));
     c.on('player_hotbar', p => { if (typeof p.selected_slot === 'number') this._hotbarGewaehlt(p.selected_slot); });
     c.on('mob_equipment', p => { if (String(p.runtime_entity_id) === String(this._runtimeId) && typeof p.selected_slot === 'number') this._hotbarGewaehlt(p.selected_slot); });
+  }
+
+  // Ersetzt die LAN-Suche der nethernet-Bibliothek: das Angebot geht per HTTP(S)
+  // an den Server, die Antwort zurück an die Bibliothek.
+  _netherNetAnmeldung(c, ping, version) {
+    const { SignalStructure, SignalType } = require('nethernet');
+    const setzen = () => {
+      const nn = c.connection?.nethernet;
+      if (!nn) return false;
+      const info = { version, protocol: require('bedrock-protocol/src/options').Versions[version] || 0, platform: 7 };
+      nn.signalHandler = async (signal) => {
+        if (signal.type !== SignalType.ConnectRequest) return; // Kandidaten stecken schon im Angebot
+        try {
+          const res = await httpAnfrage({
+            host: this.opts.host, port: this.opts.port, secure: !!ping?.secure, method: 'POST',
+            path: '/v1/join/' + String(nn.networkId) + clientInfoQuery(info),
+            body: signal.data, contentType: 'application/sdp', accept: 'application/sdp', timeout: 15000
+          });
+          if (res.status === 403) throw new Error('Server hat die Verbindung abgelehnt (HTTP 403 - Xbox-Login nicht akzeptiert?)');
+          if (res.status === 429) throw new Error('Server sagt: zu viele Verbindungsversuche (HTTP 429)');
+          if (res.status < 200 || res.status >= 300) throw new Error('NetherNet-Anmeldung: HTTP ' + res.status);
+          if (!String(res.body || '').startsWith('v=')) throw new Error('NetherNet-Anmeldung: Server schickte keine WebRTC-Antwort');
+          if (this._beendet) return;
+          nn.handleSignal(new SignalStructure(SignalType.ConnectResponse, signal.connectionId, res.body, nn.serverNetworkId));
+        } catch (err) {
+          this._fehler(err);
+          try { c.close(); } catch {}
+        }
+      };
+      // Nur für Tests ohne Microsoft-Login (offline): selbst ausgestellte Identität,
+      // die Geyser nur mit abgeschalteter Xbox-Prüfung annimmt. Mit Login setzt
+      // bedrock-protocol die echte Identität (Multiplayer-Token) selbst.
+      if (this.opts.offline && !nn.identity && c.ecdhKeyPair) {
+        const crypto = require('crypto');
+        const cpk = c.ecdhKeyPair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+        const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+        const kopf = b64({ alg: 'ES384', typ: 'JWT' });
+        const inhalt = b64({ cpk, exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) });
+        const sig = crypto.sign('sha384', Buffer.from(kopf + '.' + inhalt), { key: c.ecdhKeyPair.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
+        nn.identity = { privateKey: c.ecdhKeyPair.privateKey, token: kopf + '.' + inhalt + '.' + sig };
+      }
+      // Lief der Verbindungsaufbau schon los (ohne Login sofort), wartet die
+      // Bibliothek auf eine LAN-Antwort -> stattdessen jetzt das Angebot schicken
+      if (nn._pendingConnect) {
+        nn._pendingConnect = false;
+        nn.startOffer();
+      }
+      return true;
+    };
+    if (!setzen()) c.once('connect_allowed', setzen);
   }
 
   _lebenszeichen() {
@@ -925,4 +1064,4 @@ function createBedrockBot(opts) {
   return new BedrockBot(opts);
 }
 
-module.exports = { createBedrockBot, bedrockPing, versionFuerProtokoll, legacyZuKomponente, BedrockBot };
+module.exports = { createBedrockBot, bedrockPing, netherNetPing, versionFuerProtokoll, legacyZuKomponente, BedrockBot };
