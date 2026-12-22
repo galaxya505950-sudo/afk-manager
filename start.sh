@@ -23,16 +23,22 @@ fi
 # Pakete installieren, wenn sie fehlen oder sich package.json geändert hat -
 # egal ob das Update über dieses Skript, "git pull" oder sonst wie kam.
 # npm unter Version 10 (z.B. 9.2 von Linux Mint/Ubuntu) versteht die Paketliste nicht
-# ("Invalid comparator") - dann für die Installation kurz ein aktuelles npm nehmen.
-npm_befehl="npm"
-npm_haupt=$(npm -v 2>/dev/null | cut -d. -f1)
-if [ -n "$npm_haupt" ] && [ "$npm_haupt" -lt 10 ] 2>/dev/null; then
-  npm_befehl="npx -y npm@10"
+# ("Invalid comparator") - auch npx nicht. Dann einmalig npm 10 in einen eigenen
+# Ordner laden (ausserhalb des Panels) und damit installieren.
+npm_lauf() { npm "$@"; }
+if [ "$(npm -v 2>/dev/null | cut -d. -f1)" -lt 10 ] 2>/dev/null; then
+  NPM10="$HOME/.cache/afk-npm10"
+  if [ ! -f "$NPM10/node_modules/npm/bin/npm-cli.js" ]; then
+    echo "📦 Dein npm ($(npm -v)) ist zu alt - lade einmalig npm 10 ..."
+    mkdir -p "$NPM10" && (cd "$NPM10" && npm install --prefix "$NPM10" npm@10 --no-audit --no-fund --loglevel=error) \
+      || { echo "❌ npm 10 konnte nicht geladen werden (Node $(node -v)). Node 18.17 oder neuer nötig."; exit 1; }
+  fi
+  npm_lauf() { node "$NPM10/node_modules/npm/bin/npm-cli.js" "$@"; }
 fi
 paket_stand=$( (sha1sum package.json 2>/dev/null || shasum package.json) | cut -d' ' -f1)
 if [ ! -d node_modules ] || [ "$(cat node_modules/.paket-stand 2>/dev/null)" != "$paket_stand" ]; then
   echo "📦 Pakete werden installiert ..."
-  $npm_befehl install --omit=dev --no-audit --no-fund || exit 1
+  npm_lauf install --omit=dev --no-audit --no-fund || exit 1
   echo "$paket_stand" > node_modules/.paket-stand
 fi
 
