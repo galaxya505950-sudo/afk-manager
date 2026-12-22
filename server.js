@@ -5950,7 +5950,12 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
     background: var(--bg-card); border: 1px solid var(--card-border); border-radius: 999px;
     font-size: 12px; color: var(--text-heading); width: fit-content;
   }
-  .status-strip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--status-online-dot); animation: pulse-dot 2s ease-in-out infinite; }
+  #statusStripText { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .status-strip .ss-seg { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .status-strip .ss-seg + .ss-seg { padding-left: 10px; border-left: 1px solid var(--card-border); }
+  .status-strip .ss-seg b { font-weight: 700; }
+  .status-strip .dot.off { background: var(--text-sub); opacity: .5; animation: none; }
+  .status-strip .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--status-online-dot); animation: pulse-dot 2s ease-in-out infinite; }
   @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
   .picker-group { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
   .theme-picker { display: flex; align-items: center; gap: 8px; }
@@ -6481,8 +6486,7 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
     <h1>AFK Manager</h1>
     <div class="sub">Zielserver: clashsmp.de</div>
     <div class="status-strip" id="statusStrip">
-      <span class="dot"></span>
-      <span id="statusStripText">– / – online</span>
+      <span id="statusStripText"><span class="ss-seg"><span class="dot"></span>– / – online</span></span>
     </div>
   </div>
   <div class="picker-group">
@@ -7470,6 +7474,7 @@ async function stopAllAccounts() {
   var chatSearch = document.getElementById('chatSearch');
   var hotbarRow = document.getElementById('hotbarRow');
   var stripText = document.getElementById('statusStripText');
+  var statusStrip = document.getElementById('statusStrip');
   var controlMsgEl = document.getElementById('controlMsg');
   var colorBtn = document.getElementById('colorBtn');
 
@@ -8353,7 +8358,32 @@ async function stopAllAccounts() {
     var online = list.filter(function (a) { return a.rawStatus === 'online'; }).length;
 
     primaryUsername = primary || null;
-    stripText.textContent = online + ' / ' + list.length + ' online';
+    // Pro Server getrennt zählen (Reihenfolge wie in der Serverliste)
+    var proServer = {};
+    var reihe = [];
+    list.forEach(function (a) {
+      var id = a.server || '';
+      if (!proServer[id]) { proServer[id] = { name: a.serverName || id || 'Server', on: 0, alle: 0 }; reihe.push(id); }
+      proServer[id].alle++;
+      if (a.rawStatus === 'online') proServer[id].on++;
+    });
+    var ordnung = (serverListCache || []).map(function (s) { return s.id; });
+    reihe.sort(function (x, y) {
+      var ix = ordnung.indexOf(x), iy = ordnung.indexOf(y);
+      return (ix < 0 ? 999 : ix) - (iy < 0 ? 999 : iy);
+    });
+    var seg = function (on, text) {
+      return '<span class="ss-seg"><span class="dot' + (on ? '' : ' off') + '"></span>' + text + '</span>';
+    };
+    if (reihe.length <= 1) {
+      stripText.innerHTML = seg(online, '<b>' + online + '</b> / ' + list.length + ' online');
+    } else {
+      stripText.innerHTML = reihe.map(function (id) {
+        var g = proServer[id];
+        return seg(g.on, escHtml(String(g.name).replace(/\s*\(Standard\)$/, '')) + ' <b>' + g.on + '</b> / ' + g.alle);
+      }).join('');
+    }
+    statusStrip.title = online + ' von ' + list.length + ' Accounts online';
     chatPrimaryInfo.textContent = primary ? '(Primär: ' + primary + ')' : '';
 
     var names = list.map(function (a) { return a.username; });
