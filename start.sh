@@ -12,10 +12,6 @@ if [ "$1" != "--ohne-update" ] && [ -d .git ]; then
     if [ "$alt" != "$neu" ]; then
       echo "⬇️  Update geladen:"
       git log --oneline "$alt..$neu" | head -20
-      if git diff --name-only "$alt" "$neu" | grep -qx 'package.json'; then
-        echo "📦 Neue Pakete werden installiert ..."
-        npm install --omit=dev
-      fi
     else
       echo "✅ Schon aktuell."
     fi
@@ -24,9 +20,13 @@ if [ "$1" != "--ohne-update" ] && [ -d .git ]; then
   fi
 fi
 
-if [ ! -d node_modules ]; then
+# Pakete installieren, wenn sie fehlen oder sich package.json geändert hat -
+# egal ob das Update über dieses Skript, "git pull" oder sonst wie kam.
+paket_stand=$( (sha1sum package.json 2>/dev/null || shasum package.json) | cut -d' ' -f1)
+if [ ! -d node_modules ] || [ "$(cat node_modules/.paket-stand 2>/dev/null)" != "$paket_stand" ]; then
   echo "📦 Pakete werden installiert ..."
-  npm install --omit=dev || exit 1
+  npm install --omit=dev --no-audit --no-fund || exit 1
+  echo "$paket_stand" > node_modules/.paket-stand
 fi
 
 # Beim ersten Start einmal nach dem Discord-Token fragen (Enter = ohne Discord)

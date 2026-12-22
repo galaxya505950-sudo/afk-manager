@@ -29,7 +29,6 @@ const AUGENHOEHE = 1.62;
 let raknetGepatcht = false;
 function raknetPatchen() {
   if (raknetGepatcht) return;
-  raknetGepatcht = true;
   const mod = n => { const m = require('jsp-raknet/js/' + n); return m.default || m; };
   const OCR1 = mod('protocol/OpenConnectionRequest1');
   const OCR2 = mod('protocol/OpenConnectionRequest2');
@@ -63,6 +62,7 @@ function raknetPatchen() {
     if (cookie) out = Buffer.concat([out.subarray(0, 17), cookie, Buffer.from([0]), out.subarray(17)]);
     return out;
   };
+  raknetGepatcht = true;
 }
 
 // ---------- Server anpingen (RakNet "unconnected ping") ----------
