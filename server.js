@@ -5321,6 +5321,21 @@ async function startBot(name) {
 
     setBotStatus(name, 'error');
 
+    // Bedrock: Microsoft lässt das Konto nicht in Minecraft Bedrock (keine Bedrock
+    // Edition oder nie dort angemeldet). Neu versuchen bringt nichts.
+    if (/multiplayer\/bedrock\/authentication|Ensure that you are able to sign-in to Minecraft/i.test(message)) {
+      runtime.dauerhaft = true;
+      runtime.dead = true;
+      if (bots.get(name) === runtime) bots.delete(name);
+      discordNote(
+        `❌ **${name}**: Dieses Microsoft-Konto kommt nicht in Minecraft **Bedrock** rein – ` +
+          `es besitzt die Bedrock Edition nicht oder war noch nie in Bedrock angemeldet. Kein Reconnect.`,
+        true
+      );
+      broadcast('bot:error', { name, error: 'Konto hat keinen Zugang zu Minecraft Bedrock' });
+      return;
+    }
+
     // Microsoft/Xbox-Fehler (z.B. 429 "Too Many Requests" beim login_with_xbox)
     // treten auf, BEVOR eine Verbindung steht - es kommt also kein 'end'-Event,
     // das den Reconnect anstossen wuerde. Frueher blieb der Account damit fuer
@@ -5391,6 +5406,12 @@ async function startBot(name) {
 
     if (stopped) {
       discordNote(`⏹️ **${name}** gestoppt.`, false, true);
+      return;
+    }
+
+    // Fehler, bei dem neu versuchen nichts bringt (schon gemeldet)
+    if (runtime.dauerhaft) {
+      setBotStatus(name, 'error');
       return;
     }
 
@@ -6133,6 +6154,10 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .status-strip .ss-seg + .ss-seg { padding-left: 10px; border-left: 1px solid var(--card-border); }
   .status-strip .ss-seg b { font-weight: 700; }
   .status-strip .dot.off { background: var(--text-sub); opacity: .5; animation: none; }
+  /* Sparmodus / Fenster im Hintergrund: keine Dauer-Animationen (spart CPU, v.a. über Fernsteuerung) */
+  body.sparmodus *, body.sparmodus *::before, body.sparmodus *::after { animation: none !important; transition: none !important; }
+  body.anim-pause *, body.anim-pause *::before, body.anim-pause *::after { animation-play-state: paused !important; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
   .status-strip .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--status-online-dot); animation: pulse-dot 2s ease-in-out infinite; }
   @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
   .picker-group { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
@@ -7150,8 +7175,20 @@ function initRoamingCat() {
   let pauseUntil = 0;
   const speed = 0.55; // Pixel pro Frame
 
+  let maxX = 0;
+  let gemessen = 0;
   function frame(time) {
-    const maxX = strip.clientWidth - cat.clientWidth;
+    // Sparmodus / Fenster im Hintergrund: Katze bleibt stehen, nur selten nachsehen
+    const ruhe = document.body.classList.contains('sparmodus') || document.body.classList.contains('anim-pause') || document.hidden;
+    if (ruhe) {
+      setTimeout(() => requestAnimationFrame(frame), 700);
+      return;
+    }
+    // Breite nur einmal pro Sekunde messen (jede Messung zwingt den Browser zum Layout)
+    if (time - gemessen > 1000) {
+      maxX = strip.clientWidth - cat.clientWidth;
+      gemessen = time;
+    }
     if (maxX > 0) {
       if (time > pauseUntil) {
         pos += dir * speed;
@@ -7174,6 +7211,18 @@ function initRoamingCat() {
 initRoamingCat();
 
 // ---------- Panel ----------
+// Animationen anhalten, solange das Panel nicht im Vordergrund ist
+(function () {
+  function pruefen() {
+    var weg = document.hidden || !document.hasFocus();
+    document.body.classList.toggle('anim-pause', weg);
+  }
+  window.addEventListener('blur', pruefen);
+  window.addEventListener('focus', pruefen);
+  document.addEventListener('visibilitychange', pruefen);
+  if (document.body) pruefen(); else document.addEventListener('DOMContentLoaded', pruefen);
+})();
+
 const socket = io();
 
 const accountListEl = document.getElementById('accountList');
@@ -8640,7 +8689,7 @@ async function stopAllAccounts() {
   });
 
   function bedrockHinzufuegen(u) {
-    if (!confirm('Zu ' + u + ' einen Bedrock-Account hinzufügen?\n\nEr nutzt dieselbe Microsoft-Anmeldung (kein neuer Code) und joint über Geyser. Dem Konto muss die Bedrock Edition gehören.')) return;
+    if (!confirm('Zu ' + u + ' einen Bedrock-Account hinzufügen?\n\nEr nutzt dieselbe Microsoft-Anmeldung (kein neuer Code) und joint über Geyser. Dem Konto muss die Bedrock Edition gehören.\n\nAchtung: Manche Server (z.B. ClashSMP) verknüpfen Java- und Bedrock-Konto zu EINEM Spieler. Dann kann nur einer von beiden gleichzeitig online sein - der andere wird mit "duplicate_login" gekickt.')) return;
     fetch('/api/accounts/' + encodeURIComponent(u) + '/bedrock', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -9235,6 +9284,18 @@ async function stopAllAccounts() {
         .then(function (r) { return r.json(); })
         .then(function (d) { alert(d && d.ok ? 'Passwort geändert.' : (d && d.error) || 'Fehler'); });
     });
+
+    var spar = false;
+    try { spar = localStorage.getItem('panelSparmodus') === '1'; } catch (e) {}
+    var sparKnopf = knopf('', 'Animationen ausschalten - spart CPU, z.B. auf schwachen PCs oder über Fernsteuerung', function () {
+      spar = !spar; setzSpar();
+    });
+    var setzSpar = function () {
+      document.body.classList.toggle('sparmodus', spar);
+      sparKnopf.textContent = spar ? '⚡ Sparmodus an' : '⚡ Sparmodus';
+      try { localStorage.setItem('panelSparmodus', spar ? '1' : '0'); } catch (e) {}
+    };
+    setzSpar();
 
     knopf('Layout zurücksetzen', 'Alle Karten wieder an ihren Standardplatz und in Standardgröße', function () {
       if (!confirm('Anordnung, Größen und eingeklappte Karten zurücksetzen? (gilt für alle deine Geräte)')) return;
