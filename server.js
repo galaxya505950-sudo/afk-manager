@@ -550,7 +550,8 @@ function safeReadAccounts() {
         // Bedrock-Account, der die Microsoft-Anmeldung eines Java-Accounts mitnutzt
         ...(a.edition === 'bedrock' && typeof a.bedrockVon === 'string' && validAccountName(a.bedrockVon) ? { bedrockVon: a.bedrockVon } : {}),
         // Name steht fest (schon automatisch angepasst oder selbst umbenannt)
-        ...(a.edition === 'bedrock' && a.nameFest === true ? { nameFest: true } : {})
+        ...(a.edition === 'bedrock' && a.nameFest === true ? { nameFest: true } : {}),
+        ...(a.edition === 'bedrock' && typeof a.verknuepftMit === 'string' && validAccountName(a.verknuepftMit) ? { verknuepftMit: a.verknuepftMit } : {})
       }))
       .filter(a => validAccountName(a.name) && validEmail(a.email));
   } catch (err) {
@@ -4168,6 +4169,28 @@ async function accountUmbenennen(old, nn, { loginNameBehalten = false } = {}) {
   }
 }
 
+// Bedrock-Account, der auf dem Server mit seinem Java-Account verknüpft ist
+// (Floodgate-Linking): er joint mit dem Java-Namen statt ".Gamertag" -> der
+// Server hält beide für denselben Spieler und kickt einen ("duplicate_login").
+function bedrockVerknuepfungPruefen(account, bot) {
+  if (!account || account.edition !== 'bedrock') return;
+  const imSpiel = String(bot.username || '').trim().toLowerCase();
+  if (!imSpiel) return;
+  const java = accounts.find(a => a.edition !== 'bedrock' &&
+    (a.name.toLowerCase() === imSpiel || String(a.mcName || '').toLowerCase() === imSpiel));
+  if (!java) { account.verknuepftMit = ''; return; }
+  if (account.verknuepftMit === java.name) return; // schon gemeldet
+  account.verknuepftMit = java.name;
+  saveAccounts();
+  console.warn(`[BEDROCK] ${account.name} joint als "${bot.username}" = Java-Account ${java.name} (Konten auf dem Server verknüpft)`);
+  discordNote(
+    `⚠️ **${account.name}** joint auf dem Server als **${bot.username}** – das ist derselbe Spieler wie der Java-Account **${java.name}** ` +
+      `(Bedrock- und Java-Konto sind dort verknüpft). Dann kann immer nur einer von beiden online sein.\n` +
+      `Beide gleichzeitig: Verknüpfung lösen – im Spiel \`/unlinkaccount\` eingeben bzw. auf link.geysermc.org.`,
+    true
+  );
+}
+
 // Bedrock: Account nach dem ersten Join so nennen, wie er auf dem Server heißt
 function bedrockNamePruefen(account, bot) {
   if (!account || account.edition !== 'bedrock' || account.nameFest) return;
@@ -5205,7 +5228,10 @@ async function startBot(name) {
     reconnectCount.set(name, 0);
     clearAuthRequest(name);
 
-    if (account.edition === 'bedrock') bedrockNamePruefen(account, bot);
+    if (account.edition === 'bedrock') {
+      bedrockVerknuepfungPruefen(account, bot);
+      bedrockNamePruefen(account, bot);
+    }
     if (bot.username && account.mcName !== bot.username) {
       account.mcName = bot.username;
       try {
@@ -5329,7 +5355,8 @@ async function startBot(name) {
       if (bots.get(name) === runtime) bots.delete(name);
       discordNote(
         `❌ **${name}**: Dieses Microsoft-Konto kommt nicht in Minecraft **Bedrock** rein – ` +
-          `es besitzt die Bedrock Edition nicht oder war noch nie in Bedrock angemeldet. Kein Reconnect.`,
+          `es besitzt die Bedrock Edition nicht oder war noch nie in Bedrock angemeldet. Kein Reconnect.\n` +
+          `Lösung: mit genau diesem Microsoft-Konto einmal Minecraft Bedrock starten (PC/Handy) und ins Hauptmenü gehen, danach den Account hier neu starten.`,
         true
       );
       broadcast('bot:error', { name, error: 'Konto hat keinen Zugang zu Minecraft Bedrock' });
