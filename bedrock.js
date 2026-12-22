@@ -212,6 +212,20 @@ let entlastet = false;
 function entlasten() {
   if (entlastet) return;
   entlastet = true;
+  // Node 18 (z.B. von Linux Mint/Ubuntu) hat ein altes eingebautes fetch, das bei den
+  // Bedrock-Anmeldeschritten (PlayFab, Minecraft-Services) mit "terminated" abbricht.
+  // discord.js bringt ein aktuelles undici mit -> dessen fetch nehmen.
+  if (Number(process.versions.node.split('.')[0]) < 20 && !globalThis.__panelFetch) {
+    try {
+      const u = require('undici');
+      if (typeof u.fetch === 'function') {
+        globalThis.fetch = u.fetch;
+        for (const k of ['Headers', 'Request', 'Response', 'FormData']) if (u[k]) globalThis[k] = u[k];
+        globalThis.__panelFetch = true;
+        console.log(`[BEDROCK] Node ${process.version}: nutze fetch aus undici ${require('undici/package.json').version} (eingebautes ist zu alt)`);
+      }
+    } catch {}
+  }
   if (process.env.MC_BEDROCK_FAST_INFLATE !== '0') {
     const zlib = require('zlib');
     if (!zlib.inflateRawSync.__panelSchnell) {
@@ -587,7 +601,16 @@ class BedrockBot extends EventEmitter {
 
   _fehler(err) {
     if (this._beendet) return;
-    const msg = err?.message || String(err);
+    let msg = err?.message || String(err);
+    // Abgebrochene Web-Anfrage (Microsoft/Xbox/PlayFab-Anmeldung)
+    if (/^(terminated|fetch failed)$/i.test(msg)) {
+      const grund = err?.cause?.code || err?.cause?.message || '';
+      console.error(`[BEDROCK] ${this.username}: Anmeldung abgebrochen (${msg}${grund ? ': ' + grund : ''})`, err?.cause || '');
+      const alt = Number(process.versions.node.split('.')[0]) < 20;
+      msg = `Anmeldung bei Microsoft/Xbox abgebrochen (${msg}${grund ? ': ' + grund : ''}).` +
+        (alt ? ` Dein Node ${process.version} ist zu alt - bitte Node 22 installieren.` : ' Internetverbindung prüfen, es wird erneut versucht.');
+      err = new Error(msg);
+    }
     // Ein einzelnes Paket liess sich nicht lesen: überspringen, Verbindung bleibt.
     // Nur ohne start_game (Spielerdaten) geht es nicht weiter.
     if (this.client && LESEFEHLER_RE.test(msg)) {
