@@ -135,7 +135,7 @@ const MC_VERSION = (process.env.MC_VERSION || '').trim() || false;
 
 // Pakete, die die Bibliothek nicht lesen konnte (Versions-/Bibliotheksproblem,
 // kein Netzwerkfehler und nichts, was der Account falsch macht)
-const PARSE_ERROR_RE = /parse error|deserialization error|abnormally large|read error for/i;
+const PARSE_ERROR_RE = /parse error|deserialization error|abnormally large|read error for|konnte nicht gelesen werden/i;
 const parseErrorNotiz = new Map(); // name -> Zeitpunkt der letzten Discord-Meldung
 
 // Sonderfaelle, bei denen schnelles Nachfassen nichts bringt. Aufgegeben wird
@@ -5332,8 +5332,11 @@ async function startBot(name) {
       const zuletzt = parseErrorNotiz.get(name) || 0;
       if (Date.now() - zuletzt > 30 * 60 * 1000) {
         parseErrorNotiz.set(name, Date.now());
-        discordNote(
-          `⚠️ **${name}**: Ein Paket vom Server konnte nicht gelesen werden ` +
+        discordNote(err?.bedrockPaket
+          ? `⚠️ **${name}**: Bedrock-Paket \`${err.bedrockPaket}\` konnte nicht gelesen werden ` +
+            `(Bot nutzt ${bot.version || '?'}${bot.serverProtokoll ? `, Server meldet Protokoll ${bot.serverProtokoll}` : ''}). ` +
+            `Das Paket wird übersprungen, der Bot bleibt online.`
+          : `⚠️ **${name}**: Ein Paket vom Server konnte nicht gelesen werden ` +
             `(Version ${bot.version || '?'}). Hilft meist: mineflayer aktualisieren oder MC_VERSION=1.20.4 setzen.`
         );
       }

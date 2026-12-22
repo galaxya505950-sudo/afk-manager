@@ -166,20 +166,24 @@ function versionFuerProtokoll(protocol) {
   return { version: null, fehler: `Bedrock-Protokoll ${protocol} wird nicht unterstützt.` };
 }
 
-// ---------- Pakete, die ein AFK-Bot nie braucht ----------
+// ---------- Nur die Pakete lesen, die der Bot wirklich braucht ----------
 // bedrock-protocol zerlegt sonst JEDES Paket vollständig. Auf vollen Servern sind
 // das tausende pro Sekunde (Chunks, Bewegungen anderer Spieler, Sounds ...).
-const UNGELESEN = [
-  'level_chunk', 'subchunk', 'network_chunk_publisher_update', 'update_block', 'update_subchunk_blocks',
-  'update_block_synced', 'block_event', 'level_sound_event', 'level_event_generic', 'spawn_particle_effect',
-  'add_entity', 'add_item_entity', 'add_painting', 'add_player', 'remove_entity', 'take_item_entity',
-  'move_entity', 'move_entity_delta', 'set_entity_data', 'set_entity_motion', 'set_entity_link',
-  'entity_event', 'animate', 'mob_effect', 'mob_armor_equipment', 'player_skin', 'hurt_armor',
-  'player_armor_damage', 'motion_prediction_hints', 'sync_entity_property', 'boss_event',
-  'set_score', 'set_display_objective', 'clientbound_map_item_data', 'camera_instruction', 'camera_presets',
-  'crafting_data', 'creative_content', 'available_commands', 'biome_definition_list',
-  'available_entity_identifiers', 'unlocked_recipes'
+// Erlaubnisliste statt Wegwerfliste: Ändert Mojang ein Paket, das wir nicht
+// brauchen, gibt es damit auch keine Lesefehler ("Invalid tag: 103 > 20").
+const GELESEN = [
+  // braucht bedrock-protocol selbst für Anmeldung, Verschlüsselung und Spawn
+  'network_settings', 'server_to_client_handshake', 'play_status', 'disconnect',
+  'resource_packs_info', 'resource_pack_stack', 'start_game', 'item_registry',
+  'network_stack_latency', 'tick_sync', 'packet_violation_warning',
+  // braucht der Bot
+  'text', 'update_attributes', 'set_health', 'move_player', 'set_time', 'level_event',
+  'change_dimension', 'set_player_game_type', 'player_list', 'respawn',
+  'inventory_content', 'inventory_slot', 'container_open', 'container_close',
+  'block_entity_data', 'item_stack_response', 'player_hotbar', 'mob_equipment'
 ];
+// Ohne diese kommt kein Bot ins Spiel - fehlt einer in den Protokolldaten, bleibt der Filter aus
+const PFLICHT = ['network_settings', 'server_to_client_handshake', 'play_status', 'disconnect', 'resource_packs_info', 'resource_pack_stack', 'start_game'];
 // Kommen für alle Spieler/Mobs, gebraucht werden nur die eigenen
 const NUR_EIGENE = ['update_attributes', 'move_player', 'mob_equipment'];
 
@@ -194,6 +198,68 @@ function varintLesen(buf, pos) {
   }
   return [null, pos];
 }
+
+// ---------- Entlastung (einmal pro Prozess) ----------
+// a) bedrock-protocol entpackt jedes Paket mit einem 500-KB-Puffer - bei vielen
+//    kleinen Paketen rund 5x langsamer als nötig. Ergebnis ist identisch.
+// b) werift (WebRTC für NetherNet): prüft alle 5 s, ob der Server noch antwortet,
+//    wartet aber nur 0,5-1 s auf die Antwort und gibt nach 30 s auf. Hängt der
+//    Rechner kurz, fliegen gesunde Verbindungen raus -> 2 s / 120 s.
+// c) werift bestätigt JEDES empfangene Paket sofort einzeln (verschlüsselt + UDP).
+//    Normal (RFC 9260) ist jedes 2. Paket bzw. nach 200 ms, bei Lücken sofort.
+//    Spart bei tausenden Paketen pro Sekunde viel Rechenzeit.
+let entlastet = false;
+function entlasten() {
+  if (entlastet) return;
+  entlastet = true;
+  if (process.env.MC_BEDROCK_FAST_INFLATE !== '0') {
+    const zlib = require('zlib');
+    if (!zlib.inflateRawSync.__panelSchnell) {
+      const orig = zlib.inflateRawSync;
+      const schnell = function inflateRawSync(buf, opts) {
+        if (opts && opts.chunkSize === 512000) opts = { ...opts, chunkSize: 16 * 1024 };
+        return orig.call(this, buf, opts);
+      };
+      schnell.__panelSchnell = true;
+      zlib.inflateRawSync = schnell;
+    }
+  }
+  if (process.env.MC_BEDROCK_WERIFT_TUNING === '0') return;
+  try {
+    const path = require('path');
+    const nnDir = path.dirname(require.resolve('nethernet/package.json', { paths: [path.dirname(require.resolve('bedrock-protocol'))] }));
+    const wurzel = path.resolve(path.dirname(require.resolve('werift', { paths: [nnDir] })), '..', '..', '..');
+    const ice = require(path.join(wurzel, 'lib', 'ice', 'src', 'iceBase.js'));
+    ice.CONSENT_TIMEOUT = Math.max(Number(ice.CONSENT_TIMEOUT) || 0, 120);
+    ice.CONSENT_RESPONSE_TIMEOUT = Math.max(Number(ice.CONSENT_RESPONSE_TIMEOUT) || 0, 2000);
+    ice.CONSENT_RESPONSE_TIMEOUT_MIN = Math.max(Number(ice.CONSENT_RESPONSE_TIMEOUT_MIN) || 0, 2000);
+    const proto = require(path.join(wurzel, 'lib', 'sctp', 'src', 'sctp.js')).SCTP?.prototype;
+    const quelle = typeof proto?.receiveDataChunk === 'function' ? proto.receiveDataChunk.toString() : '';
+    // Nur umstellen, wenn der Code noch so aussieht wie erwartet
+    if (proto && !proto.__panelSack && quelle.includes('markReceived') && quelle.includes('popMessages') && quelle.includes('sackHasNewDataInPacket')) {
+      proto.receiveDataChunk = function receiveDataChunk(chunk) {
+        this.sackNeeded = true;
+        if (this.markReceived(chunk.tsn)) { this.sackImmediate = true; return; } // doppelt -> sofort
+        this.sackHasNewDataInPacket = true; // jedes 2. Paket -> Bestätigung
+        if (this.sackMisOrdered.size > 0) this.sackImmediate = true; // Lücke -> sofort
+        const strom = this.getInboundStream(chunk.streamId);
+        strom.addChunk(chunk);
+        this.advertisedRwnd -= chunk.userData.length;
+        for (const m of strom.popMessages()) {
+          this.advertisedRwnd += m[2].length;
+          this.receive(...m);
+        }
+      };
+      proto.__panelSack = true;
+    }
+  } catch { /* NetherNet nicht installiert oder andere werift-Version: bleibt beim Original */ }
+}
+
+// Lesefehler einzelner Pakete (Protokoll leicht anders als erwartet)
+const LESEFEHLER_RE = /read error|invalid tag|partialreaderror|deserializ|out of range|outside buffer|beyond buffer/i;
+
+// Welche Version ein Server meldet - nur einmal pro Server+Protokoll ins Log
+const gemeldeteVersionen = new Set();
 
 // ---------- Texte: §-Formatierung -> Chat-Komponente ----------
 const FARBEN = { 0: 'black', 1: 'dark_blue', 2: 'dark_green', 3: 'dark_aqua', 4: 'dark_red', 5: 'dark_purple', 6: 'gold', 7: 'gray', 8: 'dark_gray', 9: 'blue', a: 'green', b: 'aqua', c: 'red', d: 'light_purple', e: 'yellow', f: 'white', g: 'gold' };
@@ -317,6 +383,7 @@ class BedrockBot extends EventEmitter {
     try {
       raknetPatchen();
       bedrock = require('bedrock-protocol');
+      entlasten();
     } catch (err) {
       throw new Error('Bedrock-Unterstützung ist nicht installiert (' + err.message.split('\n')[0] + '). Im Panel-Ordner einmal "npm install" ausführen.');
     }
@@ -324,7 +391,7 @@ class BedrockBot extends EventEmitter {
 
     // Verbindungsart: alter Weg (RakNet) oder neuer (NetherNet). Beide gleichzeitig
     // fragen; RakNet hat Vorrang, weil er ohne WebRTC auskommt.
-    let version = o.version || null;
+    let version = o.version || process.env.MC_BEDROCK_VERSION || null;
     let transport = o.transport || null;
     let netherNet = null;
     if (!version || !transport) {
@@ -349,8 +416,15 @@ class BedrockBot extends EventEmitter {
         if (protokoll) {
           const wahl = versionFuerProtokoll(protokoll);
           if (!wahl.version) throw new Error(wahl.fehler);
-          if (wahl.warnung) console.warn('[BEDROCK] ' + wahl.warnung);
+          const schluessel = `${o.host}:${o.port}|${transport}|${protokoll}`;
+          if (!gemeldeteVersionen.has(schluessel)) {
+            gemeldeteVersionen.add(schluessel);
+            const sv = this.serverInfo?.version ? ` (${this.serverInfo.version})` : '';
+            console.log(`[BEDROCK] ${o.host}:${o.port} (${transport === 'nethernet' ? 'NetherNet' : 'RakNet'}) meldet Protokoll ${protokoll}${sv} -> Bot nutzt Version ${wahl.version}`);
+            if (wahl.warnung) console.warn('[BEDROCK] ' + wahl.warnung);
+          }
           version = wahl.version;
+          this.serverProtokoll = protokoll;
         } else {
           const { CURRENT_VERSION, Versions } = require('bedrock-protocol/src/options');
           version = Versions[CURRENT_VERSION] ? CURRENT_VERSION : Object.keys(Versions).reduce((a, v) => (Versions[v] > (Versions[a] || 0) ? v : a), Object.keys(Versions)[0]);
@@ -418,28 +492,36 @@ class BedrockBot extends EventEmitter {
     c.on('mob_equipment', p => { if (String(p.runtime_entity_id) === String(this._runtimeId) && typeof p.selected_slot === 'number') this._hotbarGewaehlt(p.selected_slot); });
   }
 
-  // Unnötige Pakete gar nicht erst zerlegen (spart viel CPU auf vollen Servern)
+  // Nur die Pakete zerlegen, die der Bot braucht (spart viel CPU und vermeidet
+  // Lesefehler in Paketen, die sich in neuen Versionen geändert haben)
   _paketFilter(c, version) {
     let zuordnung;
     try { zuordnung = require('minecraft-data')('bedrock_' + version).protocol.types.mcpe_packet[1][0].type[1].mappings; } catch { return; }
+    const name = {};
     const id = {};
-    for (const [nr, name] of Object.entries(zuordnung)) id[name] = Number(nr);
-    const weg = new Set(UNGELESEN.map(n => id[n]).filter(n => n != null));
+    for (const [nr, n] of Object.entries(zuordnung)) { name[Number(nr)] = n; id[n] = Number(nr); }
+    const zusatz = String(process.env.MC_BEDROCK_KEEP_PACKETS || '').split(',').map(x => x.trim()).filter(Boolean);
+    const filterAn = process.env.MC_BEDROCK_PACKET_FILTER !== '0' && PFLICHT.every(n => id[n] != null);
+    const lesen = new Set([...GELESEN, ...zusatz].map(n => id[n]).filter(n => n != null));
     const eigene = new Set(NUR_EIGENE.map(n => id[n]).filter(n => n != null));
     const original = c.readPacket.bind(c);
     this.uebersprungen = 0;
     c.readPacket = (paket) => {
+      let nr = null;
       try {
         const [kopf, pos] = varintLesen(paket, 0);
         if (kopf !== null) {
-          const nr = Number(kopf & 0x3ffn);
-          if (weg.has(nr)) { this.uebersprungen++; return; }
-          if (eigene.has(nr) && this._runtimeId != null) {
-            const [rid] = varintLesen(paket, pos);
-            if (rid !== null && rid !== BigInt(this._runtimeId)) { this.uebersprungen++; return; }
+          nr = Number(kopf & 0x3ffn);
+          if (filterAn) {
+            if (!lesen.has(nr)) { this.uebersprungen++; this._lebenszeichen(); return; }
+            if (eigene.has(nr) && this._runtimeId != null) {
+              const [rid] = varintLesen(paket, pos);
+              if (rid !== null && rid !== BigInt(this._runtimeId)) { this.uebersprungen++; this._lebenszeichen(); return; }
+            }
           }
         }
       } catch {}
+      this._letztesPaket = nr != null ? (name[nr] || 'Paket ' + nr) : null;
       return original(paket);
     };
   }
@@ -451,6 +533,8 @@ class BedrockBot extends EventEmitter {
     const setzen = () => {
       const nn = c.connection?.nethernet;
       if (!nn) return false;
+      // 5 s (Standard) für ICE + DTLS + Datenkanal reichen unter Last knapp nicht
+      if (!(nn.inactivityTimeoutMs >= 15000)) nn.inactivityTimeoutMs = 15000;
       const info = { version, protocol: require('bedrock-protocol/src/options').Versions[version] || 0, platform: 7 };
       nn.signalHandler = async (signal) => {
         if (signal.type !== SignalType.ConnectRequest) return; // Kandidaten stecken schon im Angebot
@@ -504,6 +588,17 @@ class BedrockBot extends EventEmitter {
   _fehler(err) {
     if (this._beendet) return;
     const msg = err?.message || String(err);
+    // Ein einzelnes Paket liess sich nicht lesen: überspringen, Verbindung bleibt.
+    // Nur ohne start_game (Spielerdaten) geht es nicht weiter.
+    if (this.client && LESEFEHLER_RE.test(msg)) {
+      const paket = this._letztesPaket || 'unbekannt';
+      const e = new Error(`Bedrock-Paket "${paket}" konnte nicht gelesen werden: ${msg.slice(0, 300)}`);
+      e.bedrockPaket = paket;
+      e.lesefehler = true;
+      this.emit('error', e);
+      if (paket === 'start_game' && !this._gespawntJe) setTimeout(() => this._ende(e.message), 50);
+      return;
+    }
     this.emit('error', err instanceof Error ? err : new Error(msg));
     // Fehler vor dem Verbinden: es kommt kein 'close' -> selbst beenden
     if (!this.client || !this._gespawntJe) setTimeout(() => this._ende(msg), 50);

@@ -68,6 +68,12 @@ Geht: online bleiben, Chat und Befehle, Inventar, Menüs anklicken, Hotbar, Item
 Geht nicht: Laufen/WASD, Abbauen, Blöcke benutzen. Shift-Klick und Doppelklick übersetzt Geyser für
 Bedrock-Spieler in normale Klicks.
 
+
+**Bedrock-Einstellungen (optional, in `panel.env`):**
+- `MC_BEDROCK_VERSION=1.26.70` – feste Bedrock-Version statt automatischer Erkennung
+- `MC_BEDROCK_KEEP_PACKETS=name1,name2` – zusätzliche Pakete lesen (Standard: nur die, die der Bot braucht)
+- `MC_BEDROCK_PACKET_FILTER=0`, `MC_BEDROCK_FAST_INFLATE=0`, `MC_BEDROCK_WERIFT_TUNING=0` – Entlastungen abschalten, falls etwas komisch ist
+
 ## Updates
 
 Passiert automatisch: `start.sh` bzw. `start.bat` holt bei jedem Start die neueste Version.
