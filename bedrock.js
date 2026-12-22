@@ -166,6 +166,35 @@ function versionFuerProtokoll(protocol) {
   return { version: null, fehler: `Bedrock-Protokoll ${protocol} wird nicht unterstützt.` };
 }
 
+// ---------- Pakete, die ein AFK-Bot nie braucht ----------
+// bedrock-protocol zerlegt sonst JEDES Paket vollständig. Auf vollen Servern sind
+// das tausende pro Sekunde (Chunks, Bewegungen anderer Spieler, Sounds ...).
+const UNGELESEN = [
+  'level_chunk', 'subchunk', 'network_chunk_publisher_update', 'update_block', 'update_subchunk_blocks',
+  'update_block_synced', 'block_event', 'level_sound_event', 'level_event_generic', 'spawn_particle_effect',
+  'add_entity', 'add_item_entity', 'add_painting', 'add_player', 'remove_entity', 'take_item_entity',
+  'move_entity', 'move_entity_delta', 'set_entity_data', 'set_entity_motion', 'set_entity_link',
+  'entity_event', 'animate', 'mob_effect', 'mob_armor_equipment', 'player_skin', 'hurt_armor',
+  'player_armor_damage', 'motion_prediction_hints', 'sync_entity_property', 'boss_event',
+  'set_score', 'set_display_objective', 'clientbound_map_item_data', 'camera_instruction', 'camera_presets',
+  'crafting_data', 'creative_content', 'available_commands', 'biome_definition_list',
+  'available_entity_identifiers', 'unlocked_recipes'
+];
+// Kommen für alle Spieler/Mobs, gebraucht werden nur die eigenen
+const NUR_EIGENE = ['update_attributes', 'move_player', 'mob_equipment'];
+
+function varintLesen(buf, pos) {
+  let wert = 0n, shift = 0n;
+  while (pos < buf.length) {
+    const b = buf[pos++];
+    wert |= BigInt(b & 0x7f) << shift;
+    if (!(b & 0x80)) return [wert, pos];
+    shift += 7n;
+    if (shift > 70n) break;
+  }
+  return [null, pos];
+}
+
 // ---------- Texte: §-Formatierung -> Chat-Komponente ----------
 const FARBEN = { 0: 'black', 1: 'dark_blue', 2: 'dark_green', 3: 'dark_aqua', 4: 'dark_red', 5: 'dark_purple', 6: 'gold', 7: 'gray', 8: 'dark_gray', 9: 'blue', a: 'green', b: 'aqua', c: 'red', d: 'light_purple', e: 'yellow', f: 'white', g: 'gold' };
 const FORMAT = { l: 'bold', o: 'italic', n: 'underlined', m: 'strikethrough', k: 'obfuscated' };
@@ -352,6 +381,7 @@ class BedrockBot extends EventEmitter {
       ? bedrock.createClient({ ...basis, transport: 'nethernet', nethernet: { networkId: 1n, signalling: 'http', webrtcBackend: 'werift' } })
       : bedrock.createClient({ ...basis, transport: 'raknet', raknetBackend: 'jsp-raknet', useRaknetWorkers: false });
     this.client = c;
+    this._paketFilter(c, version);
     if (transport === 'nethernet') this._netherNetAnmeldung(c, netherNet, version);
 
     c.on('join', () => { this.emit('login'); this._lebenszeichen(); });
@@ -386,6 +416,32 @@ class BedrockBot extends EventEmitter {
     c.on('item_stack_response', p => this._stackAntwort(p));
     c.on('player_hotbar', p => { if (typeof p.selected_slot === 'number') this._hotbarGewaehlt(p.selected_slot); });
     c.on('mob_equipment', p => { if (String(p.runtime_entity_id) === String(this._runtimeId) && typeof p.selected_slot === 'number') this._hotbarGewaehlt(p.selected_slot); });
+  }
+
+  // Unnötige Pakete gar nicht erst zerlegen (spart viel CPU auf vollen Servern)
+  _paketFilter(c, version) {
+    let zuordnung;
+    try { zuordnung = require('minecraft-data')('bedrock_' + version).protocol.types.mcpe_packet[1][0].type[1].mappings; } catch { return; }
+    const id = {};
+    for (const [nr, name] of Object.entries(zuordnung)) id[name] = Number(nr);
+    const weg = new Set(UNGELESEN.map(n => id[n]).filter(n => n != null));
+    const eigene = new Set(NUR_EIGENE.map(n => id[n]).filter(n => n != null));
+    const original = c.readPacket.bind(c);
+    this.uebersprungen = 0;
+    c.readPacket = (paket) => {
+      try {
+        const [kopf, pos] = varintLesen(paket, 0);
+        if (kopf !== null) {
+          const nr = Number(kopf & 0x3ffn);
+          if (weg.has(nr)) { this.uebersprungen++; return; }
+          if (eigene.has(nr) && this._runtimeId != null) {
+            const [rid] = varintLesen(paket, pos);
+            if (rid !== null && rid !== BigInt(this._runtimeId)) { this.uebersprungen++; return; }
+          }
+        }
+      } catch {}
+      return original(paket);
+    };
   }
 
   // Ersetzt die LAN-Suche der nethernet-Bibliothek: das Angebot geht per HTTP(S)

@@ -5330,7 +5330,7 @@ async function startBot(name) {
 
       if (bots.get(name) === runtime) bots.delete(name);
 
-      discordNote(`🔁 **${name}**: Microsoft-Anmeldung abgelehnt, wird später erneut versucht.`);
+      discordNote(`🔁 **${name}**: Microsoft-Anmeldung abgelehnt, wird später erneut versucht.\nGrund: ${message.slice(0, 250)}`);
       scheduleReconnect(name, 0, message);
       return;
     }
