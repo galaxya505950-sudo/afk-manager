@@ -4174,6 +4174,9 @@ async function accountUmbenennen(old, nn, { loginNameBehalten = false } = {}) {
 // Server hält beide für denselben Spieler und kickt einen ("duplicate_login").
 function bedrockVerknuepfungPruefen(account, bot) {
   if (!account || account.edition !== 'bedrock') return;
+  // Nur der Name aus der Spielerliste des Servers zählt - der Gamertag allein
+  // (ohne Geysers Punkt davor) würde fälschlich wie ein Java-Name aussehen
+  if (!bot.nameVomServer) return;
   const imSpiel = String(bot.username || '').trim().toLowerCase();
   if (!imSpiel) return;
   const java = accounts.find(a => a.edition !== 'bedrock' &&
@@ -4194,6 +4197,8 @@ function bedrockVerknuepfungPruefen(account, bot) {
 // Bedrock: Account nach dem ersten Join so nennen, wie er auf dem Server heißt
 function bedrockNamePruefen(account, bot) {
   if (!account || account.edition !== 'bedrock' || account.nameFest) return;
+  // Den echten Server-Namen (".Name") abwarten, sonst würde nach dem Gamertag benannt
+  if (!bot.nameVomServer) return;
   const imSpiel = String(bot.username || '').trim();
   if (!imSpiel) return;
   const wunsch = imSpiel.replace(/\s+/g, '_').replace(/(?!^\.)[^A-Za-z0-9_-]/g, '').slice(0, 33);
@@ -5229,8 +5234,14 @@ async function startBot(name) {
     clearAuthRequest(name);
 
     if (account.edition === 'bedrock') {
-      bedrockVerknuepfungPruefen(account, bot);
-      bedrockNamePruefen(account, bot);
+      const pruefen = () => {
+        const acc = getAccount(name);
+        if (!acc || !isCurrent()) return;
+        if (bot.username && acc.mcName !== bot.username) { acc.mcName = bot.username; saveAccounts(); pushAccounts(); }
+        bedrockVerknuepfungPruefen(acc, bot);
+        bedrockNamePruefen(acc, bot);
+      };
+      if (bot.nameVomServer) pruefen(); else bot.once('bedrockName', pruefen);
     }
     if (bot.username && account.mcName !== bot.username) {
       account.mcName = bot.username;

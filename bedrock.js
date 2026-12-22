@@ -620,9 +620,12 @@ class BedrockBot extends EventEmitter {
         const neu = !this.players[r.username];
         this.players[r.username] = s;
         if (String(r.entity_unique_id) === String(this._uniqueId) && r.username) {
+          const erstesMal = !this.nameVomServer;
+          this.nameVomServer = true; // so heißt der Bot wirklich auf dem Server (z.B. ".Name")
           this.username = r.username;
           this.player.username = r.username;
           this.player.uuid = r.uuid;
+          if (erstesMal) this.emit('bedrockName', r.username);
         }
         if (neu) this.emit('playerJoined', s);
       } else {
