@@ -22,10 +22,17 @@ fi
 
 # Pakete installieren, wenn sie fehlen oder sich package.json geändert hat -
 # egal ob das Update über dieses Skript, "git pull" oder sonst wie kam.
+# npm unter Version 10 (z.B. 9.2 von Linux Mint/Ubuntu) versteht die Paketliste nicht
+# ("Invalid comparator") - dann für die Installation kurz ein aktuelles npm nehmen.
+npm_befehl="npm"
+npm_haupt=$(npm -v 2>/dev/null | cut -d. -f1)
+if [ -n "$npm_haupt" ] && [ "$npm_haupt" -lt 10 ] 2>/dev/null; then
+  npm_befehl="npx -y npm@10"
+fi
 paket_stand=$( (sha1sum package.json 2>/dev/null || shasum package.json) | cut -d' ' -f1)
 if [ ! -d node_modules ] || [ "$(cat node_modules/.paket-stand 2>/dev/null)" != "$paket_stand" ]; then
   echo "📦 Pakete werden installiert ..."
-  npm install --omit=dev --no-audit --no-fund || exit 1
+  $npm_befehl install --omit=dev --no-audit --no-fund || exit 1
   echo "$paket_stand" > node_modules/.paket-stand
 fi
 

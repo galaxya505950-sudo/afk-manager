@@ -39,7 +39,9 @@ cd "$ZIEL"
 [ -f panel.env ] || cp panel.env.example panel.env
 
 echo "== 3/3 Pakete installieren =="
-npm install --omit=dev --no-audit --no-fund
+# npm unter Version 10 (z.B. 9.2 von Linux Mint/Ubuntu) versteht die Paketliste nicht
+npm_befehl="npm"; [ "$(npm -v 2>/dev/null | cut -d. -f1)" -lt 10 ] 2>/dev/null && npm_befehl="npx -y npm@10"
+$npm_befehl install --omit=dev --no-audit --no-fund
 
 echo
 echo "✅ Fertig! Starten mit:"
