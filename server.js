@@ -551,7 +551,9 @@ function safeReadAccounts() {
         ...(a.edition === 'bedrock' && typeof a.bedrockVon === 'string' && validAccountName(a.bedrockVon) ? { bedrockVon: a.bedrockVon } : {}),
         // Name steht fest (schon automatisch angepasst oder selbst umbenannt)
         ...(a.edition === 'bedrock' && a.nameFest === true ? { nameFest: true } : {}),
-        ...(a.edition === 'bedrock' && typeof a.verknuepftMit === 'string' && validAccountName(a.verknuepftMit) ? { verknuepftMit: a.verknuepftMit } : {})
+        ...(a.edition === 'bedrock' && typeof a.verknuepftMit === 'string' && validAccountName(a.verknuepftMit) ? { verknuepftMit: a.verknuepftMit } : {}),
+        // Welcher Panel-Benutzer den Account angelegt hat ("Alle starten" lässt fremde aus)
+        ...(typeof a.angelegtVon === 'string' && a.angelegtVon && a.angelegtVon.length <= 40 ? { angelegtVon: a.angelegtVon } : {})
       }))
       .filter(a => validAccountName(a.name) && validEmail(a.email));
   } catch (err) {
@@ -588,8 +590,13 @@ function saveServers() {
   writeJsonAtomic(SERVERS_FILE, servers);
 }
 
+// Accounts, deren Server entfernt wurde, stehen auf "kein Server" (bleiben aus)
+const KEIN_SERVER_ID = '-';
+const KEIN_SERVER = Object.freeze({ id: KEIN_SERVER_ID, name: 'Kein Server', host: '', port: 0 });
+
 function getServer(id) {
-  return servers.find(s => s.id === id) || servers[0];
+  if (id === KEIN_SERVER_ID) return KEIN_SERVER;
+  return servers.find(s => s.id === id) || servers[0] || KEIN_SERVER;
 }
 
 loadServers();
@@ -1041,6 +1048,7 @@ function panelAccounts() {
       copyOf: acc.profile || '',
       edition: acc.edition === 'bedrock' ? 'bedrock' : 'java',
       bedrockVon: acc.bedrockVon || '',
+      angelegtVon: acc.angelegtVon || '',
       canChangeServer: !active,
       schedule: schedules.get(acc.name) || null,
       deaths: rt ? rt.deaths || 0 : 0,
@@ -3860,7 +3868,7 @@ app.get('/api/panel/accounts', requireAuth, (req, res) => {
   const user = sessionUser(sidOf(req));
   const list = panelAccounts().filter(a => canSee(user, a.username));
   const primary = getPrimary();
-  res.json({ ok: true, accounts: list, primary: canSee(user, primary) ? primary : null, limited: isLimited(user), manage: !!user?.manage });
+  res.json({ ok: true, accounts: list, primary: canSee(user, primary) ? primary : null, limited: isLimited(user), manage: !!user?.manage, ansicht: ansichtFuer(user), ich: user?.name || '' });
 });
 
 // ---------------- Server-Ziele ----------------
@@ -3925,24 +3933,22 @@ app.post('/api/servers/:id/bedrock', requireAuth, (req, res) => {
 app.delete('/api/servers/:id', requireAuth, (req, res) => {
   const id = req.params.id;
 
-  if (servers.length <= 1) {
-    return res.status(400).json({ error: 'Es muss mindestens ein Server übrig bleiben.' });
-  }
-
-  if (accounts.some(a => getServer(a.server).id === id)) {
-    return res.status(400).json({ error: 'Server wird noch von mindestens einem Account genutzt.' });
-  }
-
-  const before = servers.length;
-  servers = servers.filter(s => s.id !== id);
-
-  if (servers.length === before) {
+  if (!servers.some(s => s.id === id)) {
     return res.status(404).json({ error: 'Server nicht gefunden.' });
   }
 
+  // Accounts darauf: stoppen und auf "kein Server" setzen (vorher getServer
+  // auswerten - danach würde er auf den ersten Server zurückfallen)
+  const betroffen = accounts.filter(a => getServer(a.server).id === id);
+  servers = servers.filter(s => s.id !== id);
+  for (const acc of betroffen) {
+    acc.server = KEIN_SERVER_ID;
+    stopBot(acc.name).catch(() => {});
+  }
+  saveAccounts();
   saveServers();
   pushAccounts();
-  res.json({ ok: true });
+  res.json({ ok: true, ohneServer: betroffen.map(a => a.name) });
 });
 
 const accountParam = (req, res) => {
@@ -3962,11 +3968,11 @@ app.post('/api/accounts', requireAuth, async (req, res) => {
     const name = String(req.body?.username || '').trim();
     const serverId = String(req.body?.server || '') || getServer().id;
     const edition = req.body?.edition === 'bedrock' ? 'bedrock' : 'java';
-    await addAccount(name, name, serverId, edition);
+    const user = req.user || sessionUser(sidOf(req));
+    await addAccount(name, name, serverId, edition, user?.name || '');
 
     // Eingeschraenkter Benutzer legt einen Account an -> der gehoert ab jetzt
     // zu seinen sichtbaren Accounts (vorher sah ihn nur der Admin)
-    const user = req.user || sessionUser(sidOf(req));
     if (isLimited(user)) {
       try {
         const liste = Array.isArray(user.accounts) ? user.accounts : [];
@@ -4047,7 +4053,7 @@ app.post('/api/accounts/:name/bedrock', requireAuth, async (req, res) => {
 
   try {
     const serverId = String(req.body?.server || '') || javaAcc.server || getServer().id;
-    await addAccount(neu, neu, serverId, 'bedrock');
+    await addAccount(neu, neu, serverId, 'bedrock', javaAcc.angelegtVon || '');
     const acc = getAccount(neu);
     acc.bedrockVon = javaAcc.name;
     saveAccounts();
@@ -4166,6 +4172,7 @@ async function accountUmbenennen(old, nn, { loginNameBehalten = false } = {}) {
 
     if (primaryName === old) primaryName = nn;
     saveMeta();
+    ansichtenUmbenennen(old, nn);
   }
 }
 
@@ -4439,71 +4446,156 @@ app.post('/api/stop/:name', requireAuth, async (req, res) => {
   }
 });
 
-let startingAll = false;
+// ------------------------------------------------------------
+// Ansicht pro Panel-Benutzer: eigene Reihen, Reihenfolge und welche Accounts
+// "Alle starten/stoppen" auslässt. Reine Anzeige - accounts.json bleibt gleich.
+// ------------------------------------------------------------
+const ANSICHT_FILE = path.join(ACCOUNTS_DIR, 'ansicht.json');
+let ansichten = {};
+try { ansichten = JSON.parse(fs.readFileSync(ANSICHT_FILE, 'utf8')) || {}; } catch { ansichten = {}; }
 
-app.post('/api/start-all', requireAuth, (req, res) => {
-  const user = sessionUser(sidOf(req));
+function ansichtSchluessel(user) { return user ? 'u:' + user.id : '_'; }
 
-  if (isLimited(user)) {
-    // Eigener Durchlauf nur fuer die Accounts dieses Zugangs
-    (async () => {
-      for (const acc of accounts.filter(a => canSee(user, a.name))) {
-        if (shuttingDown) return;
-        if (['online', 'connecting', 'logging_in'].includes(accountStatus.get(acc.name))) continue;
-        try {
-          await startBot(acc.name);
-        } catch (err) {
-          console.error('[START ALL]', acc.name, err.message);
-        }
-        await sleep(START_DELAY + randomJitter(5000));
-      }
-    })();
-    return res.json({ ok: true });
+function ansichtSaeubern(a) {
+  const out = { reihen: [], ohneReihe: [], auslassen: {} };
+  if (!a || typeof a !== 'object') return out;
+  const namen = l => (Array.isArray(l) ? [...new Set(l.filter(n => typeof n === 'string' && validAccountName(n)))].slice(0, 500) : []);
+  const gesehen = new Set();
+  const neu = n => { if (gesehen.has(n)) return false; gesehen.add(n); return true; };
+  if (Array.isArray(a.reihen)) {
+    for (const r of a.reihen.slice(0, 30)) {
+      if (!r || typeof r !== 'object') continue;
+      const id = typeof r.id === 'string' && /^[a-z0-9]{1,16}$/i.test(r.id) ? r.id : crypto.randomBytes(4).toString('hex');
+      const name = String(r.name || '').replace(/[<>"'`\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40) || 'Reihe';
+      out.reihen.push({ id, name, accounts: namen(r.accounts).filter(neu), ...(r.auslassen ? { auslassen: true } : {}), ...(r.zu ? { zu: true } : {}) });
+    }
   }
-
-  if (!startingAll) {
-    startingAll = true;
-
-    (async () => {
-      for (const acc of [...accounts]) {
-        if (shuttingDown) return;
-        if (['online', 'connecting', 'logging_in'].includes(accountStatus.get(acc.name))) continue;
-
-        try {
-          await startBot(acc.name);
-        } catch (err) {
-          console.error('[START ALL]', acc.name, err.message);
-        }
-
-        await sleep(START_DELAY + randomJitter(5000));
-      }
-    })().finally(() => {
-      startingAll = false;
-    });
+  out.ohneReihe = namen(a.ohneReihe).filter(neu);
+  if (a.auslassen && typeof a.auslassen === 'object') {
+    for (const [k, v] of Object.entries(a.auslassen).slice(0, 500)) if (validAccountName(k) && typeof v === 'boolean') out.auslassen[k] = v;
   }
+  return out;
+}
 
-  res.json({ ok: true });
-});
+function ansichtFuer(user) { return ansichtSaeubern(ansichten[ansichtSchluessel(user)]); }
 
-app.post('/api/stop-all', requireAuth, async (req, res) => {
-  const user = sessionUser(sidOf(req));
+function ansichtenSpeichern() {
+  try { writeJsonAtomic(ANSICHT_FILE, ansichten); } catch (err) { console.warn('[ANSICHT] Speichern fehlgeschlagen:', err.message); }
+}
 
-  for (const acc of accounts.filter(a => canSee(user, a.name))) {
-    const active =
-      bots.has(acc.name) ||
-      reconnectTimers.has(acc.name) ||
-      (accountStatus.get(acc.name) || 'offline') !== 'offline';
+// Account umbenannt -> in allen Ansichten mitziehen
+function ansichtenUmbenennen(alt, neu) {
+  let geaendert = false;
+  const tausch = l => l.map(n => (n === alt ? ((geaendert = true), neu) : n));
+  for (const a of Object.values(ansichten)) {
+    if (!a || typeof a !== 'object') continue;
+    if (Array.isArray(a.reihen)) for (const r of a.reihen) if (Array.isArray(r.accounts)) r.accounts = tausch(r.accounts);
+    if (Array.isArray(a.ohneReihe)) a.ohneReihe = tausch(a.ohneReihe);
+    if (a.auslassen && alt in a.auslassen) { a.auslassen[neu] = a.auslassen[alt]; delete a.auslassen[alt]; geaendert = true; }
+  }
+  if (geaendert) ansichtenSpeichern();
+}
 
+// Haupt-Account (Kopien auf weiteren Servern gehören zu ihm)
+const wurzelVon = acc => acc.profile || acc.name;
+
+// Lässt "Alle starten/stoppen" dieses Accounts für diesen Benutzer aus?
+// 1. eigener Schalter am Account  2. Schalter an der Reihe  3. von jemand anderem angelegt
+function ausgelassen(user, acc, ansicht) {
+  const w = wurzelVon(acc);
+  if (typeof ansicht.auslassen[w] === 'boolean') return ansicht.auslassen[w];
+  if (ansicht.reihen.some(r => r.auslassen && r.accounts.includes(w))) return true;
+  const ersteller = (getAccount(w) || acc).angelegtVon;
+  return !!(ersteller && user && ersteller.toLowerCase() !== String(user.name || '').toLowerCase());
+}
+
+// Accounts in der Reihenfolge, wie der Benutzer sie sieht
+function nachAnsicht(ansicht, liste) {
+  const pos = new Map();
+  [...ansicht.reihen.flatMap(r => r.accounts), ...ansicht.ohneReihe].forEach((n, i) => pos.set(n, i));
+  const rang = acc => (pos.has(wurzelVon(acc)) ? pos.get(wurzelVon(acc)) : 100000 + accounts.indexOf(acc));
+  return [...liste].sort((a, b) => rang(a) - rang(b));
+}
+
+const startLaeuft = new Set();
+
+async function nacheinanderStarten(schluessel, liste) {
+  if (startLaeuft.has(schluessel)) return;
+  startLaeuft.add(schluessel);
+  try {
+    for (const acc of liste) {
+      if (shuttingDown) return;
+      if (!getAccount(acc.name)) continue;
+      if (['online', 'connecting', 'logging_in'].includes(accountStatus.get(acc.name))) continue;
+      try {
+        await startBot(acc.name);
+      } catch (err) {
+        console.error('[START ALL]', acc.name, err.message);
+      }
+      await sleep(START_DELAY + randomJitter(5000));
+    }
+  } finally {
+    startLaeuft.delete(schluessel);
+  }
+}
+
+async function alleStoppen(liste) {
+  for (const acc of liste) {
+    const active = bots.has(acc.name) || reconnectTimers.has(acc.name) || (accountStatus.get(acc.name) || 'offline') !== 'offline';
     if (!active) continue;
-
     try {
       await stopBot(acc.name);
     } catch (err) {
       console.error('[STOP ALL]', acc.name, err.message);
     }
   }
+}
 
-  res.json({ ok: true });
+app.get('/api/ansicht', requireAuth, (req, res) => {
+  res.json({ ok: true, ansicht: ansichtFuer(req.user || sessionUser(sidOf(req))) });
+});
+
+app.post('/api/ansicht', requireAuth, (req, res) => {
+  const user = req.user || sessionUser(sidOf(req));
+  const ansicht = ansichtSaeubern(req.body?.ansicht);
+  ansichten[ansichtSchluessel(user)] = ansicht;
+  ansichtenSpeichern();
+  res.json({ ok: true, ansicht });
+});
+
+// Eine Reihe starten/stoppen (hier zählt nur die Reihe, nicht "auslassen")
+app.post('/api/reihe/:id/:aktion', requireAuth, (req, res) => {
+  const user = req.user || sessionUser(sidOf(req));
+  const ansicht = ansichtFuer(user);
+  const reihe = ansicht.reihen.find(r => r.id === req.params.id);
+  if (!reihe) return res.status(404).json({ error: 'Reihe nicht gefunden.' });
+  const namen = new Set(reihe.accounts);
+  const liste = nachAnsicht(ansicht, accounts.filter(a => namen.has(wurzelVon(a)) && canSee(user, a.name)));
+  if (req.params.aktion === 'start') {
+    nacheinanderStarten(ansichtSchluessel(user) + ':' + reihe.id, liste.filter(a => getServer(a.server).id !== KEIN_SERVER_ID));
+  } else if (req.params.aktion === 'stop') {
+    alleStoppen(liste);
+  } else {
+    return res.status(400).json({ error: 'Unbekannte Aktion.' });
+  }
+  res.json({ ok: true, anzahl: liste.length });
+});
+
+app.post('/api/start-all', requireAuth, (req, res) => {
+  const user = sessionUser(sidOf(req));
+  const ansicht = ansichtFuer(user);
+  const sichtbar = accounts.filter(a => canSee(user, a.name));
+  const liste = nachAnsicht(ansicht, sichtbar.filter(a => !ausgelassen(user, a, ansicht) && getServer(a.server).id !== KEIN_SERVER_ID));
+  nacheinanderStarten(ansichtSchluessel(user), liste);
+  res.json({ ok: true, anzahl: liste.length, ausgelassen: sichtbar.length - liste.length });
+});
+
+app.post('/api/stop-all', requireAuth, async (req, res) => {
+  const user = sessionUser(sidOf(req));
+  const ansicht = ansichtFuer(user);
+  const liste = accounts.filter(a => canSee(user, a.name) && !ausgelassen(user, a, ansicht));
+  await alleStoppen(liste);
+  res.json({ ok: true, anzahl: liste.length });
 });
 
 // ---------------- Chat / Tab-Complete ----------------
@@ -4559,7 +4651,7 @@ app.post('/api/tabcomplete', requireAuth, async (req, res) => {
       new Promise(resolve => setTimeout(() => resolve([]), 3000))
     ]);
 
-    const matches = [...new Set((raw || []).map(m => String((m && m.match) || m)))].slice(0, 50);
+    const matches = [...new Set((raw || []).map(m => (typeof m === 'string' ? m : String((m && m.match) || ''))).filter(Boolean))].slice(0, 50);
 
     if (!matches.length) return res.json({ matches: [] });
 
@@ -5107,6 +5199,11 @@ async function startBot(name) {
     throw new Error(`Account ${name} existiert nicht.`);
   }
 
+  if (getServer(account.server).id === KEIN_SERVER_ID) {
+    setBotStatus(name, 'offline');
+    throw new Error(`${name} hat keinen Server – beim Account unter „Server wechseln“ einen auswählen.`);
+  }
+
   stoppedBots.delete(name);
 
   const existing = bots.get(name);
@@ -5641,6 +5738,7 @@ function scheduleReconnect(name, minDelay = 0, grund = '') {
   if (reconnectTimers.has(name)) return;
   if (reconnectQueue.includes(name)) return;
   if (!getAccount(name)) return;
+  if (getServer(getAccount(name).server).id === KEIN_SERVER_ID) return;
 
   const next = (reconnectCount.get(name) || 0) + 1;
 
@@ -5744,6 +5842,7 @@ async function startAllBots() {
 
   for (const account of [...accounts]) {
     if (shuttingDown) return;
+    if (getServer(account.server).id === KEIN_SERVER_ID) continue; // Server wurde entfernt
 
     // Zeitplan sagt "jetzt aus" -> gar nicht erst starten (z.B. Panel-Neustart
     // um 03:00 bei einem Fenster von 08:00 bis 23:00)
@@ -5780,7 +5879,7 @@ async function stopAllBots() {
 // Add / remove account
 // ------------------------------------------------------------
 
-async function addAccount(name, email, serverId, edition) {
+async function addAccount(name, email, serverId, edition, angelegtVon) {
   name = String(name || '').trim();
   email = String(email || '').trim();
 
@@ -5805,8 +5904,13 @@ async function addAccount(name, email, serverId, edition) {
   }
 
   const server = servers.find(s => s.id === serverId) || servers[0];
+  if (!server) throw new Error('Es gibt noch keinen Server – erst unter „Server“ einen hinzufügen.');
 
-  accounts.push(edition === 'bedrock' ? { name, email, server: server.id, edition: 'bedrock' } : { name, email, server: server.id });
+  accounts.push({
+    name, email, server: server.id,
+    ...(edition === 'bedrock' ? { edition: 'bedrock' } : {}),
+    ...(angelegtVon ? { angelegtVon: String(angelegtVon).slice(0, 40) } : {})
+  });
   saveAccounts();
 
   accountStatus.set(name, 'offline');
@@ -5864,7 +5968,8 @@ async function addServerCopy(baseName, serverId, startNow = false) {
     mcName: rootAcc.mcName || '',
     server: srv.id,
     profile: root,
-    ...(rootAcc.edition === 'bedrock' ? { edition: 'bedrock' } : {})
+    ...(rootAcc.edition === 'bedrock' ? { edition: 'bedrock' } : {}),
+    ...(rootAcc.angelegtVon ? { angelegtVon: rootAcc.angelegtVon } : {})
   });
   saveAccounts();
 
@@ -6242,6 +6347,24 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .account-row.acc-folded > :not(.account-name-line) { display: none !important; }
   .acc-spacer { flex: 1; }
   .acc-head { margin-bottom: 6px; }
+  /* Reihen (eigene Gruppen pro Benutzer) */
+  .reihe { margin: 10px 0 4px; border: 1px solid var(--border-row); border-radius: 12px; padding: 4px 10px 6px; }
+  .reihe-kopf { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 0 4px; border-bottom: 1px dashed var(--border-row); }
+  .reihe-kopf strong { font-size: 14px; cursor: pointer; }
+  .reihe-zahl { font-size: 11.5px; }
+  .reihe.zu .reihe-body { display: none; }
+  .reihe-body { min-height: 34px; }
+  .reihe-leer { padding: 10px 2px; font-size: 12px; }
+  .reihe-ohne { border-style: dashed; }
+  .zieh { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; color: var(--text-sub); font-size: 15px; line-height: 1; padding: 2px 4px 2px 0; }
+  .zieh:active { cursor: grabbing; }
+  .account-row.zieht { opacity: .35; }
+  .zieh-linie { height: 3px; margin: 2px 0; border-radius: 3px; background: var(--accent, #5b8cff); box-shadow: 0 0 8px var(--accent, #5b8cff); }
+  body.am-ziehen, body.am-ziehen * { user-select: none !important; -webkit-user-select: none !important; cursor: grabbing !important; }
+  .ausl-btn.aktiv { color: var(--danger) !important; border-color: color-mix(in srgb, var(--danger) 45%, transparent) !important; }
+  .von-badge { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: rgba(127,127,127,.14); color: var(--text-sub); }
+  .alle-info { font-size: 12px; margin-left: 6px; }
+  .tab-chip.verlauf { opacity: .85; }
   .acc-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; }
   .bedrock-port-lbl { margin-left: auto; font-size: 11px; white-space: nowrap; }
   .bedrock-port { width: 110px !important; margin: 0 6px !important; padding: 4px 8px !important; font-size: 12px !important; }
@@ -6791,8 +6914,10 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
       <div class="accounts-header">
         <h2 style="margin:0;">Accounts</h2>
         <div class="account-buttons">
+          <button class="small ghost" onclick="neueReihe()" title="Eigene Reihe anlegen (z.B. für die Accounts eines Freundes)">＋ Reihe</button>
           <button class="small" onclick="startAllAccounts()">Alle starten</button>
           <button class="small stop" onclick="stopAllAccounts()">Alle stoppen</button>
+          <span id="alleInfo" class="sub alle-info"></span>
         </div>
       </div>
       <div id="accountList"></div>
@@ -6816,6 +6941,7 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
         <select id="chatAccountSelect"></select>
         <input id="chatInput" placeholder="Nachricht oder /befehl" />
         <button id="tabBtn" title="Vervollständigen (wie Tab)">⇥</button>
+        <button id="verlaufBtn" title="Zuletzt geschrieben (auch Pfeil hoch/runter im Feld)">🕘</button>
         <button id="sendChatBtn">Senden</button>
       </div>
       <div id="tabSuggestions" class="tab-suggestions"></div>
@@ -7498,9 +7624,85 @@ document.getElementById('tabBtn').addEventListener('click', () => handleTabCompl
 let tabState = null; // { matches, index, baseText } fuer zyklisches Durch-Tabben/Antippen
 const tabSuggestionsEl = document.getElementById('tabSuggestions');
 
+// ---------- Chat-Verlauf: selbst geschriebene Nachrichten (bleibt im Browser) ----------
+let chatVerlauf = [];
+try { chatVerlauf = JSON.parse(localStorage.getItem('chatVerlauf') || '[]') || []; } catch (e) { chatVerlauf = []; }
+let verlaufPos = -1;   // -1 = nicht am Blättern
+let verlaufEntwurf = '';
+
+function verlaufMerken(text) {
+  if (!text.trim()) return;
+  chatVerlauf = chatVerlauf.filter((t) => t !== text);
+  chatVerlauf.push(text);
+  if (chatVerlauf.length > 100) chatVerlauf = chatVerlauf.slice(-100);
+  try { localStorage.setItem('chatVerlauf', JSON.stringify(chatVerlauf)); } catch (e) {}
+  verlaufPos = -1;
+}
+
+function verlaufBlaettern(richtung) {
+  const input = document.getElementById('chatInput');
+  if (!chatVerlauf.length) return;
+  if (verlaufPos === -1) {
+    if (richtung > 0) return;
+    verlaufEntwurf = input.value;
+    verlaufPos = chatVerlauf.length;
+  }
+  verlaufPos += richtung;
+  if (verlaufPos < 0) verlaufPos = 0;
+  if (verlaufPos >= chatVerlauf.length) { verlaufPos = -1; input.value = verlaufEntwurf; }
+  else input.value = chatVerlauf[verlaufPos];
+  clearTabState();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+document.getElementById('verlaufBtn').addEventListener('click', () => {
+  // Letzte Nachrichten als antippbare Vorschläge (praktisch auf dem Handy)
+  clearTabState();
+  const input = document.getElementById('chatInput');
+  const liste = chatVerlauf.slice(-12).reverse();
+  if (!liste.length) { tabSuggestionsEl.innerHTML = '<span class="sub">Noch nichts geschrieben.</span>'; return; }
+  liste.forEach((t) => {
+    const chip = document.createElement('span');
+    chip.className = 'tab-chip verlauf';
+    chip.textContent = t;
+    chip.title = 'Ins Feld übernehmen';
+    chip.onclick = () => { input.value = t; tabSuggestionsEl.innerHTML = ''; input.focus(); };
+    tabSuggestionsEl.appendChild(chip);
+  });
+});
+
+// ---------- Vorschläge beim Tippen (wie im Spiel) ----------
+let vorschlagTimer = null;
+document.getElementById('chatInput').addEventListener('input', () => {
+  verlaufPos = -1;
+  clearTimeout(vorschlagTimer);
+  const input = document.getElementById('chatInput');
+  const text = input.value;
+  if (!text.startsWith('/') || text.length > 200) { if (!tabState) tabSuggestionsEl.innerHTML = ''; return; }
+  vorschlagTimer = setTimeout(async () => {
+    const username = chatAccountSelect.value;
+    if (!username || input.value !== text) return;
+    try {
+      const res = await fetch('/api/tabcomplete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, text }) });
+      const data = await res.json();
+      if (input.value !== text) return; // inzwischen weitergetippt
+      if (data.matches && data.matches.length) {
+        tabState = { matches: data.matches, index: -1, baseText: text, live: true,
+          start: typeof data.start === 'number' ? data.start : null, length: typeof data.length === 'number' ? data.length : null };
+        renderTabSuggestions();
+      } else if (!tabState) tabSuggestionsEl.innerHTML = '';
+    } catch (e) {}
+  }, 300);
+});
+
 document.getElementById('chatInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     sendChat();
+    return;
+  }
+  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    verlaufBlaettern(e.key === 'ArrowUp' ? -1 : 1);
     return;
   }
   if (e.key === 'Tab') {
@@ -7579,7 +7781,7 @@ async function handleTabComplete() {
 
 function renderTabSuggestions() {
   tabSuggestionsEl.innerHTML = '';
-  if (!tabState || tabState.matches.length <= 1) return;
+  if (!tabState || (tabState.matches.length <= 1 && !tabState.live)) return;
   tabState.matches.forEach((m, i) => {
     const chip = document.createElement('span');
     chip.className = 'tab-chip' + (i === tabState.index ? ' active' : '');
@@ -7657,6 +7859,7 @@ function sendChat() {
   if (!username || !message.trim()) return;
   input.value = '';
   clearTabState();
+  verlaufMerken(message);
   chatSenden(username, message).then((r) => {
     if (r.ok) return;
     if (!input.value) input.value = message;
@@ -7665,7 +7868,8 @@ function sendChat() {
 }
 
 async function startAccount(username) {
-  await fetch('/api/start/' + encodeURIComponent(username), { method: 'POST' });
+  const d = await fetch('/api/start/' + encodeURIComponent(username), { method: 'POST' }).then(r => r.json()).catch(() => ({}));
+  if (d && d.error) alert(d.error);
 }
 async function stopAccount(username) {
   await fetch('/api/stop/' + encodeURIComponent(username), { method: 'POST' });
@@ -7740,11 +7944,20 @@ async function renameAccountPrompt(username) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) alert(data.error || 'Fehler beim Umbenennen');
 }
+function alleInfo(text) {
+  const el = document.getElementById('alleInfo');
+  if (!el) return;
+  el.textContent = text;
+  clearTimeout(alleInfo._t);
+  alleInfo._t = setTimeout(() => { el.textContent = ''; }, 8000);
+}
 async function startAllAccounts() {
-  await fetch('/api/start-all', { method: 'POST' });
+  const d = await fetch('/api/start-all', { method: 'POST' }).then(r => r.json()).catch(() => ({}));
+  if (d && typeof d.anzahl === 'number') alleInfo(d.anzahl + ' werden gestartet' + (d.ausgelassen ? ', ' + d.ausgelassen + ' ausgelassen' : ''));
 }
 async function stopAllAccounts() {
-  await fetch('/api/stop-all', { method: 'POST' });
+  const d = await fetch('/api/stop-all', { method: 'POST' }).then(r => r.json()).catch(() => ({}));
+  if (d && typeof d.anzahl === 'number') alleInfo(d.anzahl + ' gestoppt');
 }
 
 (function () {
@@ -7835,7 +8048,8 @@ async function stopAllAccounts() {
   }
 
   function serverSelectHtml(a) {
-    var opts = (serverListCache.length ? serverListCache : [{ id: a.server, name: a.serverName }]).map(function (s) {
+    var opts = (a.server === '-' ? '<option value="-" selected>– kein Server –</option>' : '') +
+      (serverListCache.length ? serverListCache : [{ id: a.server, name: a.serverName }]).map(function (s) {
       return '<option value="' + esc(s.id) + '"' + (s.id === a.server ? ' selected' : '') + '>' + esc(s.name) + '</option>';
     }).join('');
 
@@ -7899,8 +8113,8 @@ async function stopAllAccounts() {
         btn('autochat', a.username, 'Auto-Text (' + (a.autochat || []).length + ')' + (mitZufall ? ' 🎲' : ''), 'small ghost') +
         btn('schedule', a.username, a.schedule && a.schedule.enabled ? '⏱ ' + esc(a.schedule.start) + '–' + esc(a.schedule.stop) : '⏱ Zeitplan', 'small ghost') +
         (a.primary ? '' : btn('primary', a.username, 'Primär', 'small ghost', 'Chat und Steuerung standardmäßig über diesen Account')) +
-        (a.canChangeServer && serverListCache.length > 1
-          ? '<label class="sub acc-move" title="Diesen Eintrag auf einen anderen Server verschieben">Server wechseln ' + serverSelectHtml(a) + '</label>'
+        (a.canChangeServer && (serverListCache.length > 1 || (a.server === '-' && serverListCache.length))
+          ? '<label class="sub acc-move" title="Diesen Eintrag auf einen anderen Server verschieben">' + (a.server === '-' ? 'Server wählen ' : 'Server wechseln ') + serverSelectHtml(a) + '</label>'
           : '') +
         '<span class="acc-spacer"></span>' +
         btn('remove', a.username, '✕', 'icon-btn ghost',
@@ -7947,11 +8161,15 @@ async function stopAllAccounts() {
 
     return '<div class="account-row acc-group' + (zu ? ' acc-folded' : '') + '" data-row="' + r + '">' +
       '<div class="account-name-line acc-head">' +
+        '<span class="zieh" data-zieh="' + r + '" title="Ziehen zum Verschieben (auch in eine andere Reihe)">⠿</span>' +
         '<button class="acc-fold" data-fold-acc="' + r + '" title="' + (zu ? 'Aufklappen' : 'Einklappen') + '">' + (zu ? '▸' : '▾') + '</button>' +
         '<strong class="acc-fold-name" data-fold-acc="' + r + '">' + r + '</strong>' +
         (g.items[0].edition === 'bedrock' ? '<span class="ed-badge" title="Bedrock-Account (über Geyser)' + (g.items[0].bedrockVon ? ' · nutzt die Anmeldung von ' + esc(g.items[0].bedrockVon) : '') + '">Bedrock</span>' : '') +
         '<span class="acc-pills">' + pills + '</span>' +
+        (g.items[0].angelegtVon && (!ichName || g.items[0].angelegtVon.toLowerCase() !== ichName.toLowerCase())
+          ? '<span class="von-badge" title="Von diesem Panel-Benutzer angelegt">von ' + esc(g.items[0].angelegtVon) + '</span>' : '') +
         '<span class="acc-spacer"></span>' +
+        auslassenKnopf(root, g.items[0].angelegtVon) +
         (g.items[0].edition !== 'bedrock' && !hatBedrock[root]
           ? btn('bedrock', root, '＋ Bedrock', 'small ghost bedrock-add', 'Bedrock-Account mit derselben Microsoft-Anmeldung hinzufügen (kein neuer Code nötig)')
           : '') +
@@ -8001,6 +8219,217 @@ async function stopAllAccounts() {
     if (f) toggleAccountFold(f.getAttribute('data-fold-acc'));
   });
 
+  // ---------- Reihen: eigene Gruppen + Reihenfolge (pro Benutzer, liegt im Panel) ----------
+  var ansicht = { reihen: [], ohneReihe: [], auslassen: {} };
+  var ichName = '';
+  var zieh = null; // laufendes Ziehen
+
+  function ansichtSpeichern() {
+    fetch('/api/ansicht', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ansicht: ansicht }) })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d && d.ansicht) ansicht = d.ansicht; })
+      .catch(function () {});
+  }
+
+  // Wie der Server: eigener Schalter > Schalter der Reihe > von jemand anderem angelegt
+  function ausgelassenInfo(root, angelegtVon) {
+    if (typeof ansicht.auslassen[root] === 'boolean') return { an: ansicht.auslassen[root], grund: ansicht.auslassen[root] ? 'Von dir ausgenommen' : 'Von dir eingeschlossen' };
+    var r = ansicht.reihen.filter(function (x) { return x.auslassen && x.accounts.indexOf(root) >= 0; })[0];
+    if (r) return { an: true, grund: 'Die Reihe „' + r.name + '“ ist ausgenommen' };
+    if (angelegtVon && ichName && angelegtVon.toLowerCase() !== ichName.toLowerCase()) return { an: true, grund: 'Von ' + angelegtVon + ' angelegt' };
+    return { an: false, grund: '' };
+  }
+
+  function auslassenKnopf(root, angelegtVon) {
+    var i = ausgelassenInfo(root, angelegtVon);
+    return '<button class="icon-btn ghost ausl-btn' + (i.an ? ' aktiv' : '') + '" data-ausl="' + esc(root) + '" data-von="' + esc(angelegtVon || '') + '" title="' +
+      (i.an ? '„Alle starten/stoppen“ lässt diesen Account aus (' + esc(i.grund) + '). Klicken zum Einschließen.' : '„Alle starten/stoppen“ schließt diesen Account ein. Klicken zum Auslassen.') + '">' +
+      (i.an ? '⊘' : '⚡') + '</button>';
+  }
+
+  var ohneZu = false;
+  try { ohneZu = localStorage.getItem('ohneReiheZu') === '1'; } catch (e) {}
+
+  function reiheHtml(r, gs) {
+    var id = r ? r.id : '';
+    var on = gs.filter(function (g) { return g.items.some(function (a) { return a.rawStatus === 'online'; }); }).length;
+    var zu = r ? !!r.zu : ohneZu;
+    var e = esc(id);
+    return '<div class="reihe' + (r ? '' : ' reihe-ohne') + (zu ? ' zu' : '') + '" data-reihe-box="' + e + '">' +
+      '<div class="reihe-kopf" data-reihe-kopf="' + e + '">' +
+        '<button class="acc-fold" data-reihe-fold="' + e + '" title="' + (zu ? 'Aufklappen' : 'Einklappen') + '">' + (zu ? '▸' : '▾') + '</button>' +
+        '<strong data-reihe-fold="' + e + '">' + (r ? esc(r.name) : 'Ohne Reihe') + '</strong>' +
+        '<span class="sub reihe-zahl">' + on + ' / ' + gs.length + ' online</span>' +
+        '<span class="acc-spacer"></span>' +
+        (r
+          ? '<button class="icon-btn ghost ausl-btn' + (r.auslassen ? ' aktiv' : '') + '" data-reihe-ausl="' + e + '" title="' +
+              (r.auslassen ? '„Alle starten/stoppen“ lässt diese Reihe aus. Klicken zum Einschließen.' : 'Bei „Alle starten/stoppen“ diese Reihe auslassen') + '">' + (r.auslassen ? '⊘' : '⚡') + '</button>' +
+            '<button class="small ghost" data-reihe-start="' + e + '" title="Alle Accounts dieser Reihe starten">▶</button>' +
+            '<button class="small ghost" data-reihe-stop="' + e + '" title="Alle Accounts dieser Reihe stoppen">■</button>' +
+            '<button class="icon-btn ghost" data-reihe-hoch="' + e + '" title="Reihe nach oben">▲</button>' +
+            '<button class="icon-btn ghost" data-reihe-runter="' + e + '" title="Reihe nach unten">▼</button>' +
+            '<button class="icon-btn ghost" data-reihe-name="' + e + '" title="Umbenennen">✎</button>' +
+            '<button class="icon-btn ghost" data-reihe-weg="' + e + '" title="Reihe löschen (die Accounts bleiben)">✕</button>'
+          : '') +
+      '</div>' +
+      '<div class="reihe-body" data-reihe="' + e + '">' +
+        (gs.length ? gs.map(groupHtml).join('') : '<div class="reihe-leer sub">Accounts mit ⠿ hierher ziehen</div>') +
+      '</div>' +
+    '</div>';
+  }
+
+  function reihenHtml(gruppen) {
+    var nachName = {}, benutzt = {};
+    gruppen.forEach(function (g) { nachName[g.root] = g; });
+    var html = '';
+    ansicht.reihen.forEach(function (r) {
+      var gs = r.accounts.map(function (n) { return nachName[n]; }).filter(function (g) { return g && !benutzt[g.root]; });
+      gs.forEach(function (g) { benutzt[g.root] = 1; });
+      html += reiheHtml(r, gs);
+    });
+    var rest = ansicht.ohneReihe.map(function (n) { return nachName[n]; }).filter(function (g) { return g && !benutzt[g.root]; });
+    rest.forEach(function (g) { benutzt[g.root] = 1; });
+    gruppen.forEach(function (g) { if (!benutzt[g.root]) rest.push(g); });
+    if (ansicht.reihen.length) return html + reiheHtml(null, rest);
+    return '<div class="reihe-body" data-reihe="">' + rest.map(groupHtml).join('') + '</div>';
+  }
+
+  // Reihenfolge so übernehmen, wie sie gerade auf dem Bildschirm steht
+  function ansichtAusListe() {
+    var nachId = {};
+    ansicht.reihen.forEach(function (r) { nachId[r.id] = r; });
+    accountListEl.querySelectorAll('.reihe-body').forEach(function (body) {
+      var namen = [];
+      body.querySelectorAll(':scope > .account-row').forEach(function (row) { namen.push(row.getAttribute('data-row')); });
+      var id = body.getAttribute('data-reihe');
+      if (id && nachId[id]) nachId[id].accounts = namen;
+      else if (!id) ansicht.ohneReihe = namen;
+    });
+  }
+
+  function reiheFinden(id) { return ansicht.reihen.filter(function (r) { return r.id === id; })[0]; }
+
+  window.neueReihe = function () {
+    var name = prompt('Name der neuen Reihe (z.B. „Meine“ oder der Name eines Freundes):', '');
+    if (!name || !name.trim()) return;
+    ansicht.reihen.push({ id: Math.random().toString(36).slice(2, 10), name: name.trim().slice(0, 40), accounts: [] });
+    ansichtSpeichern();
+    renderList(accounts);
+  };
+
+  accountListEl.addEventListener('click', function (e) {
+    var t;
+    if ((t = e.target.closest('[data-ausl]'))) {
+      var root = t.getAttribute('data-ausl');
+      var info = ausgelassenInfo(root, t.getAttribute('data-von'));
+      ansicht.auslassen[root] = !info.an;
+      ansichtSpeichern(); renderList(accounts); return;
+    }
+    if ((t = e.target.closest('[data-reihe-fold]'))) {
+      var id = t.getAttribute('data-reihe-fold');
+      if (!id) { ohneZu = !ohneZu; try { localStorage.setItem('ohneReiheZu', ohneZu ? '1' : '0'); } catch (x) {} }
+      else { var r = reiheFinden(id); if (r) { r.zu = !r.zu; ansichtSpeichern(); } }
+      renderList(accounts); return;
+    }
+    var r2;
+    if ((t = e.target.closest('[data-reihe-ausl]')) && (r2 = reiheFinden(t.getAttribute('data-reihe-ausl')))) {
+      r2.auslassen = !r2.auslassen; ansichtSpeichern(); renderList(accounts); return;
+    }
+    if ((t = e.target.closest('[data-reihe-name]')) && (r2 = reiheFinden(t.getAttribute('data-reihe-name')))) {
+      var n = prompt('Neuer Name der Reihe:', r2.name);
+      if (n && n.trim()) { r2.name = n.trim().slice(0, 40); ansichtSpeichern(); renderList(accounts); }
+      return;
+    }
+    if ((t = e.target.closest('[data-reihe-weg]')) && (r2 = reiheFinden(t.getAttribute('data-reihe-weg')))) {
+      if (!confirm('Reihe „' + r2.name + '“ löschen? Die Accounts bleiben und landen unter „Ohne Reihe“.')) return;
+      ansicht.ohneReihe = r2.accounts.concat(ansicht.ohneReihe);
+      ansicht.reihen = ansicht.reihen.filter(function (x) { return x !== r2; });
+      ansichtSpeichern(); renderList(accounts); return;
+    }
+    if ((t = e.target.closest('[data-reihe-hoch], [data-reihe-runter]'))) {
+      var hoch = t.hasAttribute('data-reihe-hoch');
+      var i = ansicht.reihen.indexOf(reiheFinden(t.getAttribute(hoch ? 'data-reihe-hoch' : 'data-reihe-runter')));
+      var j = hoch ? i - 1 : i + 1;
+      if (i < 0 || j < 0 || j >= ansicht.reihen.length) return;
+      var tmp = ansicht.reihen[i]; ansicht.reihen[i] = ansicht.reihen[j]; ansicht.reihen[j] = tmp;
+      ansichtSpeichern(); renderList(accounts); return;
+    }
+    if ((t = e.target.closest('[data-reihe-start], [data-reihe-stop]'))) {
+      var start = t.hasAttribute('data-reihe-start');
+      fetch('/api/reihe/' + encodeURIComponent(t.getAttribute(start ? 'data-reihe-start' : 'data-reihe-stop')) + '/' + (start ? 'start' : 'stop'), { method: 'POST' })
+        .then(function (r) { return r.json(); })
+        .then(function (d) { if (d && d.error) alert(d.error); else if (d) alleInfo(d.anzahl + (start ? ' werden gestartet' : ' gestoppt')); });
+    }
+  });
+
+  // ---------- Ziehen & Ablegen (Maus und Finger) ----------
+  var ziehLinie = document.createElement('div');
+  ziehLinie.className = 'zieh-linie';
+
+  accountListEl.addEventListener('pointerdown', function (e) {
+    var h = e.target.closest('[data-zieh]');
+    if (!h || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    var row = h.closest('.account-row');
+    if (!row) return;
+    e.preventDefault();
+    zieh = { row: row, y0: e.clientY, aktiv: false, id: e.pointerId };
+    try { h.setPointerCapture(e.pointerId); } catch (x) {}
+  });
+
+  function ziehZiel(x, y) {
+    ziehLinie.style.display = 'none';
+    var el = document.elementFromPoint(x, y);
+    ziehLinie.style.display = '';
+    if (!el) return;
+    var row = el.closest('.account-row');
+    if (row && row !== zieh.row && accountListEl.contains(row)) {
+      var box = row.getBoundingClientRect();
+      row.parentNode.insertBefore(ziehLinie, y < box.top + box.height / 2 ? row : row.nextSibling);
+      return;
+    }
+    var reihe = el.closest('[data-reihe-box]');
+    var body = reihe ? reihe.querySelector('.reihe-body') : el.closest('.reihe-body');
+    if (body && accountListEl.contains(body)) {
+      if (reihe && reihe.classList.contains('zu')) return;
+      var leer = body.querySelector('.reihe-leer');
+      if (leer) body.insertBefore(ziehLinie, leer); else if (ziehLinie.parentNode !== body) body.appendChild(ziehLinie);
+    }
+  }
+
+  document.addEventListener('pointermove', function (e) {
+    if (!zieh || e.pointerId !== zieh.id) return;
+    if (!zieh.aktiv) {
+      if (Math.abs(e.clientY - zieh.y0) < 5) return;
+      zieh.aktiv = true;
+      zieh.row.classList.add('zieht');
+      document.body.classList.add('am-ziehen');
+    }
+    e.preventDefault();
+    ziehZiel(e.clientX, e.clientY);
+    // Am Rand automatisch scrollen
+    if (e.clientY < 60) window.scrollBy(0, -14);
+    else if (e.clientY > window.innerHeight - 60) window.scrollBy(0, 14);
+  }, { passive: false });
+
+  function ziehEnde(abbrechen) {
+    if (!zieh) return;
+    var z = zieh;
+    zieh = null;
+    document.body.classList.remove('am-ziehen');
+    z.row.classList.remove('zieht');
+    if (z.aktiv && !abbrechen && ziehLinie.parentNode) {
+      ziehLinie.parentNode.insertBefore(z.row, ziehLinie);
+      ziehLinie.remove();
+      ansichtAusListe();
+      ansichtSpeichern();
+    }
+    ziehLinie.remove();
+    renderList(pendingList || accounts);
+  }
+  document.addEventListener('pointerup', function (e) { if (zieh && e.pointerId === zieh.id) ziehEnde(false); });
+  document.addEventListener('pointercancel', function (e) { if (zieh && e.pointerId === zieh.id) ziehEnde(true); });
+  document.addEventListener('keydown', function (e) { if (zieh && e.key === 'Escape') ziehEnde(true); });
+
   // Java-Accounts, zu denen es schon einen Bedrock-Account gibt
   var hatBedrock = {};
 
@@ -8008,8 +8437,8 @@ async function stopAllAccounts() {
     hatBedrock = {};
     (list || []).forEach(function (a) { if (a.bedrockVon) hatBedrock[a.bedrockVon] = true; });
     var active = document.activeElement;
-    if (active && active.tagName === 'INPUT' && accountListEl.contains(active)) {
-      pendingList = list; // nicht waehrend des Tippens neu zeichnen
+    if ((active && active.tagName === 'INPUT' && accountListEl.contains(active)) || zieh) {
+      pendingList = list; // nicht waehrend des Tippens/Ziehens neu zeichnen
       return;
     }
     pendingList = null;
@@ -8020,8 +8449,8 @@ async function stopAllAccounts() {
       if (el.style.display !== 'none') open[el.className + ':' + el.getAttribute('data-user')] = true;
     });
 
-    accountListEl.innerHTML = list.length
-      ? gruppieren(list).map(groupHtml).join('')
+    accountListEl.innerHTML = list.length || ansicht.reihen.length
+      ? reihenHtml(gruppieren(list))
       : '<div class="sub">Noch keine Accounts.</div>';
 
     accountListEl.querySelectorAll('.autochat-area, .schedule-area').forEach(function (el) {
@@ -8696,7 +9125,11 @@ async function stopAllAccounts() {
 
   function loadAccounts() {
     return fetch('/api/panel/accounts').then(function (r) { return r.json(); })
-      .then(function (d) { if (d && d.accounts) renderAccounts(d.accounts); })
+      .then(function (d) {
+        if (d && d.ansicht && !zieh) ansicht = d.ansicht;
+        if (d && typeof d.ich === 'string') ichName = d.ich;
+        if (d && d.accounts) renderAccounts(d.accounts);
+      })
       .catch(function () {});
   }
 

@@ -185,6 +185,7 @@ const GELESEN = [
 ];
 // Welt: nur roh merken, gelesen wird erst beim Steuern (bedrock-steuerung.js)
 const WELT_PAKETE = ['level_chunk', 'update_block', 'update_subchunk_blocks'];
+// Befehlsliste des Servers (für Tab-Vervollständigung): nur roh merken, gelesen bei Bedarf
 // Ohne diese kommt kein Bot ins Spiel - fehlt einer in den Protokolldaten, bleibt der Filter aus
 const PFLICHT = ['network_settings', 'server_to_client_handshake', 'play_status', 'disconnect', 'resource_packs_info', 'resource_pack_stack', 'start_game'];
 // Kommen für alle Spieler/Mobs, gebraucht werden nur die eigenen
@@ -528,6 +529,7 @@ class BedrockBot extends EventEmitter {
     const lesen = new Set([...GELESEN, ...zusatz].map(n => id[n]).filter(n => n != null));
     const eigene = new Set(NUR_EIGENE.map(n => id[n]).filter(n => n != null));
     const welt = new Map(WELT_PAKETE.filter(n => id[n] != null).map(n => [id[n], n]));
+    const befehle = id.available_commands;
     const original = c.readPacket.bind(c);
     this.uebersprungen = 0;
     c.readPacket = (paket) => {
@@ -537,6 +539,7 @@ class BedrockBot extends EventEmitter {
         if (kopf !== null) {
           nr = Number(kopf & 0x3ffn);
           if (filterAn) {
+            if (nr === befehle) { this._befehleRoh = Buffer.from(paket); this._befehle = null; this.uebersprungen++; return; }
             if (welt.has(nr) && this._steuerung) { this._steuerung.roh(welt.get(nr), paket); this.uebersprungen++; this._lebenszeichen(); return; }
             if (!lesen.has(nr)) { this.uebersprungen++; this._lebenszeichen(); return; }
             if (eigene.has(nr) && this._runtimeId != null) {
@@ -1230,6 +1233,63 @@ class BedrockBot extends EventEmitter {
     this._heldAktualisieren();
   }
 
+  // ---------- Tab-Vervollständigung ----------
+  // Bedrock fragt dafür nicht beim Server nach: der Client vervollständigt selbst
+  // aus der Befehlsliste (available_commands), die der Server beim Join schickt.
+  _befehlsliste() {
+    if (this._befehle) return this._befehle;
+    if (!this._befehleRoh || !this.client) return null;
+    let p;
+    try { p = this.client.deserializer.parsePacketBuffer(this._befehleRoh).data.params; } catch { return null; }
+    let nummer = {};
+    try {
+      const felder = require('minecraft-data')('bedrock_' + this.client.options.version).protocol.types.packet_available_commands[1]
+        .find(f => f.name === 'command_data').type[1].type[1].find(f => f.name === 'overloads').type[1].type[1]
+        .find(f => f.name === 'parameters').type[1].type[1];
+      const m = felder.find(f => f.name === 'value_type').type[1].mappings;
+      for (const [k, v] of Object.entries(m)) nummer[v] = Number(k);
+    } catch {}
+    const idx = v => (typeof v === 'number' ? v : nummer[v]);
+    const liste = new Map(); // name/alias (klein) -> { name, overloads }
+    for (const c of p.command_data || []) {
+      const eintrag = { name: c.name, overloads: c.overloads || [] };
+      liste.set(c.name.toLowerCase(), eintrag);
+      const alias = c.alias >= 0 ? p.enums?.[c.alias] : null;
+      for (const vi of alias?.values || []) { const a = p.enum_values?.[vi]; if (a && !liste.has(a.toLowerCase())) liste.set(a.toLowerCase(), eintrag); }
+    }
+    this._befehle = { liste, p, idx };
+    return this._befehle;
+  }
+
+  async tabComplete(text) {
+    text = String(text || '');
+    if (!text.startsWith('/')) return [];
+    const b = this._befehlsliste();
+    if (!b) return [];
+    const teile = text.slice(1).split(' ');
+    const letztes = teile[teile.length - 1].toLowerCase();
+    if (teile.length === 1) {
+      return [...b.liste.keys()].filter(n => n.startsWith(letztes)).sort().slice(0, 50);
+    }
+    const cmd = b.liste.get(teile[0].toLowerCase());
+    if (!cmd) return [];
+    const pos = teile.length - 2;
+    const out = new Set();
+    for (const ov of cmd.overloads) {
+      const par = ov.parameters?.[pos];
+      if (!par) continue;
+      if (par.enum_type === 'enum') {
+        const e = b.p.enums?.[b.idx(par.value_type)];
+        for (const vi of e?.values || []) { const w = b.p.enum_values?.[vi]; if (w) out.add(w); }
+      } else if (par.enum_type === 'soft_enum') {
+        for (const w of b.p.dynamic_enums?.[b.idx(par.value_type)]?.values || []) out.add(w);
+      } else if (par.value_type === 'target' || par.value_type === 'wildcard_target') {
+        for (const n of Object.keys(this.players)) out.add(n);
+      }
+    }
+    return [...out].filter(w => w.toLowerCase().startsWith(letztes)).sort().slice(0, 50);
+  }
+
   // ---------- Steuerung (bedrock-steuerung.js) ----------
   setControlState(taste, an) { this._steuerung?.setControlState(taste, an); }
   clearControlStates() { this._steuerung?.clearControlStates(); }
@@ -1273,7 +1333,6 @@ class BedrockBot extends EventEmitter {
   loadPlugin() {}
   loadPlugins() {}
   hasPlugin() { return false; }
-  async tabComplete() { return []; }
 }
 
 function createBedrockBot(opts) {
