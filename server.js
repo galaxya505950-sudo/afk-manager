@@ -458,6 +458,7 @@ async function skinHolen(hash) {
 }
 const ACCOUNTS_FILE = path.join(ACCOUNTS_DIR, 'accounts.json');
 const META_FILE = path.join(ACCOUNTS_DIR, 'panel-meta.json');
+let statusNachrichtId = ''; // Discord-Statusnachricht, die immer bearbeitet wird
 const SERVERS_FILE = path.join(ACCOUNTS_DIR, 'servers.json');
 
 // ------------------------------------------------------------
@@ -856,6 +857,7 @@ function cleanIgnoreText(value) {
 try {
   const p = JSON.parse(fs.readFileSync(META_FILE, 'utf8'));
   if (typeof p.primary === 'string') primaryName = p.primary;
+  if (typeof p.statusNachricht === 'string' && /^\d{5,25}$/.test(p.statusNachricht)) statusNachrichtId = p.statusNachricht;
 
   for (const [k, v] of Object.entries(p.autochat || {})) {
     if (validAccountName(k) && Array.isArray(v)) {
@@ -883,7 +885,8 @@ function saveMeta() {
     autochat: Object.fromEntries(autochat),
     schedules: Object.fromEntries(schedules),
     alerts: alertKeywords,
-    alertIgnore
+    alertIgnore,
+    ...(statusNachrichtId ? { statusNachricht: statusNachrichtId } : {})
   });
 }
 
@@ -1141,13 +1144,14 @@ function istEigenerBotName(n) {
 
 function istServerAnsage(name, text) {
   if (!HIDE_SERVER_ADS) return false;
-  const t = String(text || '').trim();
+  const t = String(text || '').replace(/§[0-9a-fk-or]/gi, '').trim();
 
   // "Hey <eigener Bot>, ..." -> immer weg. Vorne koennen Symbole aus dem
   // Server-Texturpaket, Leerzeichen oder unsichtbare Zeichen stehen -> ignorieren.
   const kern = t.replace(/^[^\p{L}\p{N}]+/u, '');
-  const m = /^hey\s+([A-Za-z0-9_]{2,16})\s*[,!]/i.exec(kern);
-  if (m && istEigenerBotName(m[1])) return true;
+  // Bedrock-Spieler haben über Geyser einen Punkt vor dem Namen (".Name")
+  const m = /^hey\s+(\.?[A-Za-z0-9_]{2,16})\s*[,!]/i.exec(kern);
+  if (m && (istEigenerBotName(m[1]) || (m[1].startsWith('.') && istEigenerBotName(m[1].slice(1))))) return true;
 
   // Gleiche Nachricht mit anderem Bot-Namen schon gesehen -> nur einmal zeigen
   const key = chatDedupeKey(t);
@@ -2522,7 +2526,8 @@ function chatDedupeKey(text) {
   }
   for (const n of namen) {
     if (!n) continue;
-    t = t.replace(new RegExp('\\b' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'gi'), '@');
+    // Keine \b-Grenzen: Bedrock-Namen beginnen mit einem Punkt (".Name")
+    t = t.replace(new RegExp('(?<![\\w.])' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w])', 'gi'), '@');
   }
   return t.toLowerCase();
 }
@@ -2709,19 +2714,51 @@ function statusEmbed(beendet = false) {
   return embed;
 }
 
-// Beim Start die letzte eigene Statusnachricht suchen und weiterbenutzen
+function statusNachrichtMerken(msg) {
+  const id = msg?.id || '';
+  if (id === statusNachrichtId) return;
+  statusNachrichtId = id;
+  try { saveMeta(); } catch {}
+}
+
+// Beim Start die eigene Statusnachricht wiederfinden und weiterbenutzen.
+// Es soll immer nur EINE geben: ältere Kopien (z.B. nach einem Neustart, bei dem
+// die alte nicht gefunden wurde) werden gelöscht.
 async function findStatusMessage() {
   const channel = discordChannel('status');
   if (!channel?.isTextBased() || !channel.messages) return;
 
+  const istStatus = m =>
+    m.author?.id === discord?.user?.id &&
+    ((m.embeds[0] && m.embeds[0].footer && m.embeds[0].footer.text === STATUS_MARK) ||
+      /^\*\*ClashSMP Bots\*\*/.test(m.content || ''));
+
   try {
-    const list = await channel.messages.fetch({ limit: 30 });
-    const meine = list.filter(m =>
-      m.author?.id === discord?.user?.id &&
-      ((m.embeds[0] && m.embeds[0].footer && m.embeds[0].footer.text === STATUS_MARK) ||
-        /^\*\*ClashSMP Bots\*\*/.test(m.content || ''))
-    );
-    statusMessage = meine.first() || null;
+    // 1. Die gemerkte Nachricht direkt holen
+    let gemerkt = null;
+    if (statusNachrichtId) gemerkt = await channel.messages.fetch(statusNachrichtId).catch(() => null);
+
+    // 2. Die letzten 300 Nachrichten nach weiteren Statusnachrichten durchsuchen
+    const gefunden = [];
+    let vor;
+    for (let i = 0; i < 3; i++) {
+      const list = await channel.messages.fetch({ limit: 100, ...(vor ? { before: vor } : {}) });
+      if (!list.size) break;
+      for (const m of list.values()) if (istStatus(m)) gefunden.push(m);
+      vor = list.last().id;
+      if (list.size < 100) break;
+    }
+    if (gemerkt && !gefunden.some(m => m.id === gemerkt.id)) gefunden.push(gemerkt);
+
+    // Behalten: die gemerkte, sonst die neueste; alle anderen löschen
+    gefunden.sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+    statusMessage = (gemerkt && istStatus(gemerkt) ? gemerkt : gefunden[0]) || null;
+    for (const m of gefunden) {
+      if (m.id !== statusMessage?.id) await m.delete().catch(() => {});
+    }
+    if (statusMessage) statusNachrichtMerken(statusMessage);
+    const weg = gefunden.length - (statusMessage ? 1 : 0);
+    if (weg > 0) console.log(`[DISCORD STATUS] ${weg} alte Statusnachricht(en) gelöscht – es gibt nur noch eine.`);
   } catch (err) {
     console.warn('[DISCORD STATUS] Alte Statusnachricht nicht gefunden:', err.message);
   }
@@ -2740,6 +2777,7 @@ async function updateStatusOverview(beendet = false) {
     }
 
     statusMessage = await channel.send(payload);
+    statusNachrichtMerken(statusMessage);
   } catch (err) {
     // Nachricht wurde geloescht o.ae. -> beim naechsten Mal neu anlegen
     statusMessage = null;

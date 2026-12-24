@@ -4,6 +4,19 @@
 // Neuer Eintrag in NEUIGKEITEN = neue id -> das Fenster "Neu" geht nach dem Update einmal auf.
 const NEUIGKEITEN = [
   {
+    "id": "2026-12-24-fixes",
+    "datum": "24.12.2026",
+    "titel": "Chat und Discord aufgeräumt",
+    "punkte": [
+      {
+        "text": "Die persönlichen Server-Ansagen („Hey .Name, …“) werden jetzt auch bei Bedrock-Accounts mit Punkt im Namen ausgeblendet."
+      },
+      {
+        "text": "In Discord gibt es nur noch **eine** Status-Nachricht, die sich immer aktualisiert. Alte Kopien löscht das Panel beim Start."
+      }
+    ]
+  },
+  {
     "id": "2026-12-24-hilfe",
     "datum": "24.12.2026",
     "titel": "Neu-Fenster und Hilfe",
