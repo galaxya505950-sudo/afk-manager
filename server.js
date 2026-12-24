@@ -4778,6 +4778,30 @@ app.get('/api/karte/:server/:id', requireAuth, (req, res) => {
 });
 
 // Skin fuer einen Spielerkopf
+// ---------- Neuigkeiten & Hilfe (Inhalte in hilfe.js, Bilder in hilfe-bilder/) ----------
+let hilfeDaten = { NEUIGKEITEN: [], HILFE: [] };
+try { hilfeDaten = require('./hilfe'); } catch (err) { console.warn('[HILFE] hilfe.js fehlt:', err.message); }
+
+app.get('/api/hilfe', requireAuth, (req, res) => {
+  const user = req.user || sessionUser(sidOf(req));
+  // Private Teile nur für Benutzer, die die Extras sehen dürfen
+  const extras = false;
+  const ok = x => extras || !x.privat;
+  res.json({
+    ok: true,
+    neuigkeiten: hilfeDaten.NEUIGKEITEN.filter(ok).map(n => ({ ...n, punkte: (n.punkte || []).filter(ok) })).filter(n => n.punkte.length),
+    hilfe: hilfeDaten.HILFE.filter(ok)
+  });
+});
+
+app.get('/hilfe-bilder/:datei', (req, res) => {
+  if (!validSession(sidOf(req))) return res.status(401).end();
+  const datei = String(req.params.datei || '');
+  if (!/^[a-z0-9-]{1,40}\.(jpg|png|webp)$/.test(datei)) return res.status(400).end();
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.sendFile(path.join(__dirname, 'hilfe-bilder', datei), err => { if (err && !res.headersSent) res.status(404).end(); });
+});
+
 app.get('/skin/:hash.png', async (req, res) => {
   if (!validSession(sidOf(req))) return res.status(401).end();
   const hash = String(req.params.hash || '').toLowerCase();
@@ -6593,6 +6617,34 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   #tabBtn { background: transparent; border-color: var(--border-color); color: var(--text-sub); padding: 8px 14px; font-weight: bold; }
   #tabBtn:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent-strong); }
   .tab-suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  /* Neu- und Hilfe-Fenster */
+  .hm-overlay { position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,.55); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; padding: 12px; }
+  .hm-overlay[hidden] { display: none; }
+  .hm-box { width: min(780px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,.5); overflow: hidden; }
+  .hm-kopf { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border-row); flex-wrap: wrap; }
+  .hm-kopf h3 { margin: 0; font-size: 17px; flex: 1; min-width: 140px; }
+  .hm-kopf input { flex: 1 1 200px; margin: 0; }
+  .hm-inhalt { overflow-y: auto; padding: 10px 16px 16px; }
+  .hm-fuss { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 16px; border-top: 1px solid var(--border-row); flex-wrap: wrap; }
+  .hm-inhalt details { border: 1px solid var(--border-row); border-radius: 12px; margin: 8px 0; background: rgba(127,127,127,.04); }
+  .hm-inhalt summary { cursor: pointer; padding: 11px 14px; font-weight: 700; list-style: none; display: flex; align-items: center; gap: 8px; }
+  .hm-inhalt summary::-webkit-details-marker { display: none; }
+  .hm-inhalt summary::after { content: '▸'; margin-left: auto; color: var(--text-sub); transition: transform .15s; }
+  .hm-inhalt details[open] summary::after { transform: rotate(90deg); }
+  .hm-inhalt summary .hm-datum { font-weight: 500; font-size: 12px; color: var(--text-sub); }
+  .hm-text { padding: 0 16px 12px; line-height: 1.55; font-size: 14px; }
+  .hm-text p { margin: 8px 0; }
+  .hm-text ul { margin: 6px 0; padding-left: 20px; }
+  .hm-text li { margin: 4px 0; }
+  .hm-text code { font-family: var(--font-mono, monospace); font-size: 12.5px; background: rgba(127,127,127,.16); padding: 1px 6px; border-radius: 6px; word-break: break-all; }
+  .hm-bild { margin: 10px 0; }
+  .hm-bild img { max-width: 100%; border-radius: 10px; border: 1px solid var(--border-row); cursor: zoom-in; display: block; }
+  .hm-bild figcaption { font-size: 12px; color: var(--text-sub); margin-top: 4px; }
+  .hm-gross { position: fixed; inset: 0; z-index: 9500; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; padding: 16px; cursor: zoom-out; }
+  .hm-gross img { max-width: 100%; max-height: 100%; border-radius: 10px; }
+  .hm-leer { padding: 16px; color: var(--text-sub); }
+  .hat-neu { position: relative; }
+  .hat-neu::after { content: ''; position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 6px var(--danger); }
   .tab-chip {
     background: var(--tab-chip-bg); color: var(--tab-chip-text); border: 1px solid var(--tab-chip-border);
     border-radius: 999px; padding: 5px 13px; font-size: 12.5px; font-family: 'JetBrains Mono', ui-monospace, monospace;
@@ -9783,6 +9835,131 @@ async function stopAllAccounts() {
       }, true);
       vk.classList.remove('ghost');
     }
+  }
+
+  // ---------- 📰 Neu und ❓ Hilfe ----------
+  if (pick) {
+    var hm = { daten: null, modus: '' };
+    var hmEsc = function (t) { return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+    var hmInline = function (t) { return hmEsc(t).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\x60([^\x60]+)\x60/g, '<code>$1</code>'); };
+    // Mini-Format: Absätze, "- " Listen, **fett**, \x60code\x60, {{bild:datei|Text}}
+    var hmText = function (t) {
+      return String(t || '').split(/\n\s*\n/).map(function (block) {
+        var b = block.trim();
+        var m = /^\{\{bild:([a-z0-9-]+\.(?:jpg|png|webp))\|([^}]*)\}\}$/.exec(b);
+        if (m) return '<figure class="hm-bild"><img loading="lazy" src="/hilfe-bilder/' + m[1] + '" alt="' + hmEsc(m[2]) + '"><figcaption>' + hmEsc(m[2]) + '</figcaption></figure>';
+        var out = '', liste = [], absatz = [];
+        var fertig = function () {
+          if (absatz.length) { out += '<p>' + absatz.map(hmInline).join('<br>') + '</p>'; absatz = []; }
+          if (liste.length) { out += '<ul>' + liste.map(function (z) { return '<li>' + hmInline(z) + '</li>'; }).join('') + '</ul>'; liste = []; }
+        };
+        b.split('\n').forEach(function (z) {
+          z = z.trim();
+          if (/^- /.test(z)) { if (absatz.length) fertig(); liste.push(z.slice(2)); }
+          else { if (liste.length) fertig(); absatz.push(z); }
+        });
+        fertig();
+        return out;
+      }).join('');
+    };
+
+    var ov = document.createElement('div');
+    ov.className = 'hm-overlay';
+    ov.hidden = true;
+    ov.innerHTML = '<div class="hm-box" role="dialog" aria-modal="true">' +
+      '<div class="hm-kopf"><h3 id="hmTitel"></h3><input id="hmSuche" placeholder="Hilfe durchsuchen …" autocomplete="off">' +
+      '<button class="icon-btn ghost" id="hmZu" title="Schließen">✕</button></div>' +
+      '<div class="hm-inhalt" id="hmInhalt"></div><div class="hm-fuss" id="hmFuss"></div></div>';
+    document.body.appendChild(ov);
+    var hmInhalt = ov.querySelector('#hmInhalt'), hmSuche = ov.querySelector('#hmSuche'), hmFuss = ov.querySelector('#hmFuss');
+
+    var neuKnopf = knopf('📰 Neu', 'Was ist neu?', function () { hmOeffnen('neu'); }, true);
+    var hilfeKnopf = knopf('❓ Hilfe', 'Alles erklärt – mit Bildern', function () { hmOeffnen('hilfe'); }, true);
+
+    var neuesteId = function () { return hm.daten && hm.daten.neuigkeiten[0] ? hm.daten.neuigkeiten[0].id : ''; };
+    var gesehen = function () { try { return localStorage.getItem('neuGesehen') || ''; } catch (e) { return ''; } };
+    var punktSetzen = function () { neuKnopf.classList.toggle('hat-neu', !!neuesteId() && neuesteId() !== gesehen()); };
+
+    var hmZeichnen = function () {
+      var d = hm.daten;
+      if (!d) { hmInhalt.innerHTML = '<div class="hm-leer">Wird geladen …</div>'; return; }
+      if (hm.modus === 'neu') {
+        ov.querySelector('#hmTitel').textContent = '📰 Was ist neu?';
+        hmSuche.style.display = 'none';
+        hmInhalt.innerHTML = d.neuigkeiten.length ? d.neuigkeiten.map(function (n, i) {
+          return '<details' + (i === 0 || n.id > gesehen() ? ' open' : '') + '><summary>' + hmEsc(n.titel) + ' <span class="hm-datum">' + hmEsc(n.datum) + '</span></summary>' +
+            '<div class="hm-text"><ul>' + n.punkte.map(function (p) { return '<li>' + hmInline(p.text) + '</li>'; }).join('') + '</ul></div></details>';
+        }).join('') : '<div class="hm-leer">Noch keine Neuigkeiten.</div>';
+        hmFuss.innerHTML = '<button class="small ghost" data-hm="hilfe">❓ Zur Hilfe</button><button class="small" data-hm="zu">Alles klar</button>';
+      } else {
+        ov.querySelector('#hmTitel').textContent = '❓ Hilfe';
+        hmSuche.style.display = '';
+        var q = hmSuche.value.trim().toLowerCase();
+        var liste = d.hilfe.filter(function (h) { return !q || (h.titel + ' ' + h.text).toLowerCase().indexOf(q) >= 0; });
+        hmInhalt.innerHTML = liste.length ? liste.map(function (h) {
+          return '<details data-hilfe="' + hmEsc(h.id) + '"' + (q ? ' open' : '') + '><summary><span>' + hmEsc(h.icon || '') + '</span> ' + hmEsc(h.titel) + '</summary>' +
+            '<div class="hm-text">' + hmText(h.text) + '</div></details>';
+        }).join('') : '<div class="hm-leer">Nichts gefunden zu „' + hmEsc(q) + '“.</div>';
+        hmFuss.innerHTML = '<button class="small ghost" data-hm="auf">Alle aufklappen</button><button class="small ghost" data-hm="einklappen">Alle zuklappen</button>' +
+          '<button class="small ghost" data-hm="neu">📰 Neuigkeiten</button><button class="small" data-hm="zu">Schließen</button>';
+      }
+    };
+
+    var hmLaden = function () {
+      return fetch('/api/hilfe').then(function (r) { return r.json(); }).then(function (d) {
+        if (d && d.ok) { hm.daten = d; punktSetzen(); }
+        return hm.daten;
+      }).catch(function () { return null; });
+    };
+
+    var hmOeffnen = function (modus) {
+      hm.modus = modus;
+      ov.hidden = false;
+      document.body.style.overflow = 'hidden';
+      hmZeichnen();
+      if (!hm.daten) hmLaden().then(hmZeichnen);
+      if (modus === 'hilfe') setTimeout(function () { if (window.innerWidth > 700) hmSuche.focus(); }, 50);
+    };
+    var hmSchliessen = function () {
+      if (hm.modus === 'neu' && neuesteId()) { try { localStorage.setItem('neuGesehen', neuesteId()); } catch (e) {} }
+      ov.hidden = true;
+      document.body.style.overflow = '';
+      punktSetzen();
+    };
+
+    ov.addEventListener('click', function (e) {
+      if (e.target === ov) { hmSchliessen(); return; }
+      if (e.target.closest('#hmZu')) { hmSchliessen(); return; }
+      var img = e.target.closest('.hm-bild img');
+      if (img) {
+        var g = document.createElement('div');
+        g.className = 'hm-gross';
+        g.innerHTML = '<img src="' + img.getAttribute('src') + '" alt="">';
+        g.addEventListener('click', function () { g.remove(); });
+        document.body.appendChild(g);
+        return;
+      }
+      var b = e.target.closest('[data-hm]');
+      if (!b) return;
+      var a = b.getAttribute('data-hm');
+      if (a === 'zu') hmSchliessen();
+      else if (a === 'hilfe' || a === 'neu') {
+        if (hm.modus === 'neu' && neuesteId()) { try { localStorage.setItem('neuGesehen', neuesteId()); } catch (x) {} punktSetzen(); }
+        hm.modus = a; hmZeichnen(); hmInhalt.scrollTop = 0;
+      } else if (a === 'auf' || a === 'einklappen') hmInhalt.querySelectorAll('details').forEach(function (x) { x.open = a === 'auf'; });
+    });
+    hmSuche.addEventListener('input', hmZeichnen);
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      var g = document.querySelector('.hm-gross');
+      if (g) { g.remove(); return; }
+      if (!ov.hidden) hmSchliessen();
+    });
+
+    // Nach einem Update: Neuigkeiten einmal von selbst zeigen
+    hmLaden().then(function () {
+      if (neuesteId() && neuesteId() !== gesehen()) setTimeout(function () { if (ov.hidden) hmOeffnen('neu'); }, 900);
+    });
   }
 
   if (drawer) {

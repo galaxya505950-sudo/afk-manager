@@ -1,0 +1,175 @@
+'use strict';
+
+// Neuigkeiten (neueste oben) und Hilfe-Themen fürs Panel.
+// Neuer Eintrag in NEUIGKEITEN = neue id -> das Fenster "Neu" geht nach dem Update einmal auf.
+const NEUIGKEITEN = [
+  {
+    "id": "2026-12-24-hilfe",
+    "datum": "24.12.2026",
+    "titel": "Neu-Fenster und Hilfe",
+    "punkte": [
+      {
+        "text": "**📰 Neu** zeigt, was sich geändert hat. Nach jedem Update geht das Fenster einmal von selbst auf."
+      },
+      {
+        "text": "**❓ Hilfe** erklärt alle Funktionen mit Bildern – Themen zum Aufklappen und mit Suche."
+      }
+    ]
+  },
+  {
+    "id": "2026-12-24-reihen",
+    "datum": "24.12.2026",
+    "titel": "Reihen, Sortieren und „Alle starten“",
+    "punkte": [
+      {
+        "text": "**Eigene Reihen:** Mit „＋ Reihe“ legst du Gruppen an (z.B. „Meine“, „Freund“). Jeder Benutzer hat seine eigenen."
+      },
+      {
+        "text": "**Ziehen & Ablegen:** Accounts am Griff ⠿ verschieben – auch in andere Reihen, auch mit dem Finger."
+      },
+      {
+        "text": "**Alle starten/stoppen** lässt Accounts aus, die ein anderer Benutzer angelegt hat. Mit ⚡/⊘ am Account oder an der Reihe stellst du das selbst ein."
+      },
+      {
+        "text": "**Server löschen** geht immer: Accounts darauf stehen dann auf „Kein Server“ und bleiben aus, bis du einen neuen wählst."
+      },
+      {
+        "text": "**Chat:** Vorschläge beim Tippen von /befehlen, Verlauf mit Pfeil hoch/runter und dem 🕘-Knopf."
+      }
+    ]
+  },
+  {
+    "id": "2026-12-24-bedrock",
+    "datum": "24.12.2026",
+    "titel": "Bedrock-Accounts steuern",
+    "punkte": [
+      {
+        "text": "Bedrock-Accounts können jetzt **laufen, springen, schleichen, abbauen** und **Blöcke/Items benutzen** – mit derselben Physik wie Java-Bots."
+      },
+      {
+        "text": "Hotbar-Wechsel kickt nicht mehr mit „Invalid packet received!“."
+      },
+      {
+        "text": "Tab-Vervollständigung funktioniert auch mit Bedrock-Accounts."
+      }
+    ]
+  },
+  {
+    "id": "2026-12-23",
+    "datum": "23.12.2026",
+    "titel": "Bedrock stabiler, Installation einfacher",
+    "punkte": [
+      {
+        "text": "Bedrock-Bots lesen nur noch die Pakete, die sie brauchen – weniger CPU und keine Lesefehler mehr bei neuen Versionen."
+      },
+      {
+        "text": "NetherNet (Bedrock 1.26.60+) braucht deutlich weniger Rechenzeit und reißt seltener ab."
+      },
+      {
+        "text": "Installation klappt auch mit dem alten npm 9 von Linux Mint/Ubuntu."
+      },
+      {
+        "text": "Bedrock-Anmeldung bricht unter Node 18 nicht mehr mit „terminated“ ab."
+      }
+    ]
+  },
+  {
+    "id": "2026-12-frueher",
+    "datum": "Dezember 2026",
+    "titel": "Davor dazugekommen",
+    "punkte": [
+      {
+        "text": "**Bedrock-Accounts** über Geyser, mit „＋ Bedrock“ auch mit der Anmeldung eines Java-Accounts."
+      },
+      {
+        "text": "**Sparmodus** für schwache PCs und Fernsteuerung."
+      },
+      {
+        "text": "Chat-Wechsel zwischen Accounts ohne Hänger."
+      },
+      {
+        "text": "Online-Anzeige oben getrennt pro Server."
+      },
+      {
+        "text": "Shulker-Vorschau, Kartenbilder, Item-Infos im Chat beim Drüberfahren und echte Spielerköpfe."
+      }
+    ]
+  }
+];
+
+const HILFE = [
+  {
+    "id": "start",
+    "icon": "🚀",
+    "titel": "Erste Schritte",
+    "text": "So bekommst du deinen ersten Bot online:\n\n- Öffne **⚙️ Verwaltung** und trag bei **Account hinzufügen** den Minecraft-Namen ein. Wähle Java oder Bedrock und den Server.\n- Klick auf **▶ Start** beim Account.\n- Oben erscheint ein **Microsoft-Login-Code** (auch in Discord). Klick auf den Link, melde dich mit dem Microsoft-Konto **dieses** Accounts an – fertig.\n\nDer Login wird gespeichert, danach braucht der Account keinen Code mehr.\n\n{{bild:hinzufuegen.jpg|Account hinzufügen (in der Verwaltung)}}\n\nGibt es noch keinen Server, legst du ihn zuerst unter **Server verwalten** an."
+  },
+  {
+    "id": "accounts",
+    "icon": "👤",
+    "titel": "Accounts: Start, Stopp und Einstellungen",
+    "text": "Jeder Account hat eine Karte mit seinem Server, Status und Knöpfen.\n\n{{bild:account.jpg|Ein Account, der gerade online ist}}\n\n- **▶ Start / ■ Stopp** – Bot starten oder stoppen. Fliegt er raus, verbindet er sich von selbst neu.\n- **Primär** – über diesen Account laufen Chat und Steuerung standardmäßig.\n- **Auto-Text** – Nachrichten oder /befehle, die nach jedem Join automatisch gesendet werden (mit Wartezeit und optionalem Zufall).\n- **⏱ Zeitplan** – Bot nur zu bestimmten Uhrzeiten online.\n- **✎** – umbenennen (der Login bleibt erhalten).\n- **✕** – Account entfernen.\n- **Auch auf anderem Server joinen** – derselbe Account zusätzlich auf einem weiteren Server.\n- **＋ Bedrock** – einen Bedrock-Account mit derselben Microsoft-Anmeldung anlegen (kein neuer Code).\n\nDie Leiste unter dem Status zeigt, wie lange der Bot schon online ist."
+  },
+  {
+    "id": "reihen",
+    "icon": "🗂️",
+    "titel": "Reihen und Sortieren",
+    "text": "Mit Reihen hältst du Ordnung, z.B. eine Reihe für deine Accounts und eine für die deines Freundes.\n\n{{bild:reihen.jpg|Zwei Reihen mit ihren Knöpfen}}\n\n- **＋ Reihe** (oben bei den Accounts) legt eine neue Reihe an.\n- **⠿ ziehen** – Accounts an dem Griff links neben dem Namen verschieben: umsortieren oder in eine andere Reihe ziehen. Geht mit Maus und Finger.\n- In der Reihe: **▶ / ■** startet bzw. stoppt alle Accounts darin, **▲ ▼** verschiebt die Reihe, **✎** benennt sie um, **✕** löscht sie (die Accounts bleiben und landen unter „Ohne Reihe“).\n- Ein Klick auf den Namen klappt die Reihe ein oder aus.\n\n{{bild:ziehen.jpg|Beim Ziehen zeigt die blaue Linie, wo der Account landet}}\n\nJeder Panel-Benutzer hat **seine eigenen** Reihen und seine eigene Reihenfolge."
+  },
+  {
+    "id": "alle",
+    "icon": "⚡",
+    "titel": "„Alle starten / Alle stoppen“ und Ausnahmen",
+    "text": "**Alle starten** startet deine Accounts nacheinander, in der Reihenfolge, wie du sie siehst. **Alle stoppen** stoppt sie.\n\nDabei werden Accounts **ausgelassen**:\n\n- die ein **anderer Benutzer angelegt** hat (sie zeigen ein Schild „von …“),\n- bei denen du am Account **⊘** eingestellt hast,\n- die in einer Reihe mit **⊘** liegen.\n\nDer Knopf **⚡ / ⊘** schaltet um: ⚡ = macht mit, ⊘ = wird ausgelassen. Ein Schalter am Account geht vor dem der Reihe.\n\nEinzeln starten und stoppen kannst du trotzdem jeden Account, den du siehst. Nach dem Klick steht kurz da, wie viele gestartet und wie viele ausgelassen wurden."
+  },
+  {
+    "id": "chat",
+    "icon": "💬",
+    "titel": "Chat, Vorschläge und Verlauf",
+    "text": "Rechts siehst du den Ingame-Chat und kannst über einen Account schreiben.\n\n{{bild:chat.jpg|Beim Tippen von / erscheinen passende Befehle}}\n\n- Account unten links wählen, Nachricht oder **/befehl** eintippen, **Enter**.\n- **Vorschläge:** Sobald du mit / anfängst, zeigt das Panel passende Befehle und Werte – antippen oder **Tab** übernimmt sie. Ohne / vervollständigt Tab Spielernamen.\n- **Verlauf:** Mit **Pfeil hoch/runter** holst du frühere Nachrichten zurück. Der Knopf **🕘** zeigt sie als Liste (praktisch am Handy).\n\n{{bild:verlauf.jpg|Deine letzten Nachrichten zum Antippen}}\n\n- Oben: Server wählen, im Verlauf suchen, **🎨** Serverfarben an/aus, **⬇** Verlauf herunterladen.\n- Fährst du über Items im Chat, siehst du ihre Infos."
+  },
+  {
+    "id": "steuerung",
+    "icon": "🎮",
+    "titel": "Steuerung: Laufen, Klicken, Inventar",
+    "text": "In der Karte **Steuerung** bewegst du einen Bot wie im Spiel.\n\n{{bild:steuerung.jpg|Steuerung mit Werten, Inventar und Tasten}}\n\n- **W A S D** laufen, **⤒** springen, **Schleichen**, **Absteigen**.\n- **Linksklick** baut den Block ab, auf den der Bot schaut. **Rechtsklick** benutzt einen Block (Kiste, Tür, Knopf) oder das Item in der Hand.\n- **1–9** wählt den Hotbar-Platz, **Drop / Drop Stack** wirft das Item in der Hand weg.\n- **Inventar:** Klick nimmt/legt ab, Rechtsklick halbiert, Shift+Klick verschiebt schnell. Auf das rote Feld ziehen wirft weg. Mit dem Crafting-Feld kannst du craften.\n- Fährst du über eine Shulkerkiste, siehst du ihren Inhalt, Karten zeigen ihr Bild.\n\nDas klappt mit Java- und Bedrock-Accounts. Bei Bedrock fehlt nur das Angreifen von Mobs/Spielern."
+  },
+  {
+    "id": "bedrock",
+    "icon": "🟩",
+    "titel": "Bedrock-Accounts",
+    "text": "Bedrock-Accounts verbinden sich über **Geyser** auf Java-Server.\n\n- **Neuer Bedrock-Account:** In „Account hinzufügen“ **Bedrock-Account** wählen. Dem Microsoft-Konto muss die Bedrock Edition gehören.\n- **＋ Bedrock** beim Java-Account: nutzt dieselbe Anmeldung, es kommt kein neuer Code. Der Account heißt erst „Name_BE“ und wird nach dem ersten Join automatisch so umbenannt, wie der Server ihn nennt (meist mit Punkt davor, z.B. „.Name“).\n- **Bedrock-Port:** Unter Server verwalten (Standard 19132).\n- Neue Bedrock-Versionen verbinden sich über **NetherNet** – das Panel erkennt das selbst.\n\n**Achtung:** Manche Server verknüpfen Java- und Bedrock-Konto zu einem Spieler. Dann kann nur einer gleichzeitig online sein, der andere bekommt „duplicate_login“."
+  },
+  {
+    "id": "server",
+    "icon": "🌐",
+    "titel": "Server verwalten",
+    "text": "Unter **⚙️ Verwaltung → Server verwalten** legst du die Minecraft-Server an.\n\n{{bild:server.jpg|Server mit Bedrock-Port}}\n\n- Anzeigename, Adresse und Port eintragen, **＋**. Port leer = Standard.\n- **Bedrock-Port** stellst du direkt beim Server ein.\n- **Löschen** geht immer, auch wenn Accounts darauf sind: Die werden gestoppt und stehen auf **„Kein Server“**. Sie starten dann nicht mehr, bis du beim Account unter **Server wählen** einen neuen aussuchst.\n- Oben in der Kopfzeile siehst du pro Server, wie viele deiner Bots online sind."
+  },
+  {
+    "id": "benutzer",
+    "icon": "👥",
+    "titel": "Benutzer, Rechte und Protokoll",
+    "text": "Admins können weiteren Personen Zugang geben (**⚙️ Verwaltung → Benutzer**).\n\n{{bild:benutzer.jpg|Benutzerliste mit Rechten}}\n\n- **Neuer Benutzer:** Name, Passwort und welche Accounts er sehen darf.\n- **Accounts verwalten:** darf eigene Accounts anlegen. Was er anlegt, sieht er automatisch.\n- **Protokoll:** wer wann was im Panel gemacht hat.\n- **Passwort ändern** findest du oben in der Kopfzeile."
+  },
+  {
+    "id": "alarm",
+    "icon": "🔔",
+    "titel": "Stichwort-Alarm und Discord",
+    "text": "**Stichwort-Alarm:** Taucht eines deiner Wörter im Chat auf (z.B. dein Name), wird die Zeile markiert und nach Discord gemeldet.\n\n{{bild:alarm.jpg|Stichwörter, Ausnahmen und Discord aufräumen}}\n\n- Ausnahmen: Zeilen mit diesem Text werden nie gemeldet. Rechtsklick auf eine markierte Zeile → „Nicht mehr melden“.\n\n**Discord** (wenn eingerichtet): Login-Codes, Kicks, Status und der Chat landen in eigenen Kanälen. Befehle:\n\n- `/status`, `/bots` – Überblick\n- `/start`, `/stop` – Bot starten/stoppen\n- `/chat` – Nachricht über einen Bot senden\n- `/move`, `/controls` – Bot bewegen\n- `/addaccount`, `/removeaccount` – Accounts verwalten\n- `/aufraeumen` – Panel-Kanäle leeren"
+  },
+  {
+    "id": "aussehen",
+    "icon": "🎨",
+    "titel": "Aussehen, Layout und Sparmodus",
+    "text": "{{bild:kopf.jpg|Einstellungen oben rechts}}\n\n- **Farbschema, Schriftart, Größe** – oben rechts.\n- **Karten verschieben:** am ⠿ oben rechts in jeder Karte ziehen. Die Größe änderst du an der unteren rechten Ecke, mit ▾ am Titel klappst du eine Karte ein.\n- **Layout zurücksetzen** stellt alles wieder auf Standard.\n- **⚡ Sparmodus** schaltet Animationen ab – spart CPU auf schwachen PCs oder bei Fernsteuerung.\n- **Echte Minecraft-Texturen** (Verwaltung): zeigt im Inventar die echten Item-Bilder. Sie werden einmal von Mojang geladen und bleiben auf deinem Rechner."
+  },
+  {
+    "id": "probleme",
+    "icon": "🛠️",
+    "titel": "Probleme und Lösungen",
+    "text": "**Microsoft-Code abgelaufen** – einfach nochmal ▶ Start drücken, es kommt ein neuer Code.\n\n**„Woanders eingeloggt“** – du hast dich selbst mit dem Account eingeloggt. Der Bot wartet; drück ▶ Start, wenn du fertig bist.\n\n**„duplicate_login“** – derselbe Account ist woanders online (anderes Programm, anderer PC) oder Java und Bedrock sind auf dem Server verknüpft.\n\n**Bedrock: „401 Unauthorized“** – das Konto kann sich nicht bei Bedrock anmelden. Dem Konto muss die Bedrock Edition gehören; einmal im echten Minecraft Bedrock anmelden hilft oft.\n\n**Bedrock: „terminated“ oder npm-Fehler „Invalid comparator“** – Node ist zu alt. Node 22 installieren:\n`curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -` und danach `sudo apt install -y nodejs`\n\n**Panel startet nicht, Port belegt** – es läuft schon eins (z.B. unter pm2). Mit `pm2 list` nachsehen.\n\n**Update einspielen:** `git pull` im Panel-Ordner, danach `./start.sh` bzw. `pm2 restart afk-manager`."
+  }
+];
+
+module.exports = { NEUIGKEITEN, HILFE };
