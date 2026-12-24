@@ -1203,9 +1203,15 @@ class BedrockBot extends EventEmitter {
   setQuickBarSlot(n) {
     if (n < 0 || n > 8 || !this.client) return;
     this.quickBarSlot = n;
-    const roh = this._roh.inventory[n] || { network_id: 0, count: 0, metadata: 0, has_stack_id: false, block_runtime_id: 0, extra: { has_nbt: 0, can_place_on: [], can_destroy: [] } };
+    // Item OHNE Stack-ID mitschicken: Geysers Schnell-Leser für dieses Paket erwartet
+    // bei einer Stack-ID noch das alte Format (mit Art-Kennung davor) und kickt sonst
+    // mit "Invalid packet received!". Geyser nutzt vom Paket ohnehin nur die Slotnummer.
+    const roh = this._roh.inventory[n];
+    const item = roh && roh.network_id
+      ? { ...roh, has_stack_id: false, stack_id: undefined }
+      : { network_id: 0, count: 0, metadata: 0, has_stack_id: false, block_runtime_id: 0, extra: { has_nbt: 'false', can_place_on: [], can_destroy: [] } };
     try {
-      this.client.queue('mob_equipment', { runtime_entity_id: this._runtimeId, item: roh, slot: n, selected_slot: n, window_id: 'inventory' });
+      this.client.queue('mob_equipment', { runtime_entity_id: this._runtimeId, item, slot: n, selected_slot: n, window_id: 'inventory' });
     } catch {}
     this._heldAktualisieren();
   }
