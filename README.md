@@ -69,6 +69,8 @@ Geht nicht: Laufen/WASD, Abbauen, Blöcke benutzen. Shift-Klick und Doppelklick 
 Bedrock-Spieler in normale Klicks.
 
 
+**Steuerung mit Bedrock:** Laufen, Springen, Schleichen, Abbauen (Linksklick) und Benutzen (Rechtsklick) gehen auch mit Bedrock-Accounts. Der Bot rechnet die Bewegung mit Java-Physik auf der echten Welt, damit der Server nichts Verdächtiges sieht. Korrigiert der Server die Position ständig, hält er 10 s an. Angreifen von Mobs/Spielern geht mit Bedrock noch nicht.
+
 **Bedrock-Einstellungen (optional, in `panel.env`):**
 - `MC_BEDROCK_VERSION=1.26.70` – feste Bedrock-Version statt automatischer Erkennung
 - `MC_BEDROCK_KEEP_PACKETS=name1,name2` – zusätzliche Pakete lesen (Standard: nur die, die der Bot braucht)

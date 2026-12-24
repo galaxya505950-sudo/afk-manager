@@ -180,8 +180,11 @@ const GELESEN = [
   'text', 'update_attributes', 'set_health', 'move_player', 'set_time', 'level_event',
   'change_dimension', 'set_player_game_type', 'player_list', 'respawn',
   'inventory_content', 'inventory_slot', 'container_open', 'container_close',
-  'block_entity_data', 'item_stack_response', 'player_hotbar', 'mob_equipment'
+  'block_entity_data', 'item_stack_response', 'player_hotbar', 'mob_equipment',
+  'correct_player_move_prediction'
 ];
+// Welt: nur roh merken, gelesen wird erst beim Steuern (bedrock-steuerung.js)
+const WELT_PAKETE = ['level_chunk', 'update_block', 'update_subchunk_blocks'];
 // Ohne diese kommt kein Bot ins Spiel - fehlt einer in den Protokolldaten, bleibt der Filter aus
 const PFLICHT = ['network_settings', 'server_to_client_handshake', 'play_status', 'disconnect', 'resource_packs_info', 'resource_pack_stack', 'start_game'];
 // Kommen für alle Spieler/Mobs, gebraucht werden nur die eigenen
@@ -469,6 +472,7 @@ class BedrockBot extends EventEmitter {
       ? bedrock.createClient({ ...basis, transport: 'nethernet', nethernet: { networkId: 1n, signalling: 'http', webrtcBackend: 'werift' } })
       : bedrock.createClient({ ...basis, transport: 'raknet', raknetBackend: 'jsp-raknet', useRaknetWorkers: false });
     this.client = c;
+    try { this._steuerung = new (require('./bedrock-steuerung').BedrockSteuerung)(this, version); } catch (e) { this._steuerung = null; }
     this._paketFilter(c, version);
     if (transport === 'nethernet') this._netherNetAnmeldung(c, netherNet, version);
 
@@ -491,7 +495,12 @@ class BedrockBot extends EventEmitter {
     c.on('move_player', p => this._bewegung(p));
     c.on('set_time', p => { this.time.age = p.time; this.time.timeOfDay = ((p.time % 24000) + 24000) % 24000; this.time.day = Math.floor(p.time / 24000); });
     c.on('level_event', p => { if (p.event === 'start_rain') this.isRaining = true; if (p.event === 'stop_rain') this.isRaining = false; });
-    c.on('change_dimension', p => { this.game.dimension = String(p.dimension || 'overworld'); this.emit('game'); });
+    c.on('correct_player_move_prediction', p => {
+      if (p.prediction_type !== 'player' || !p.position) return;
+      this.entity.position = new Vec3(p.position.x, p.position.y - AUGENHOEHE, p.position.z);
+      this._steuerung?.teleport();
+    });
+    c.on('change_dimension', p => { this._steuerung?.weltLeeren(); this.game.dimension = String(p.dimension || 'overworld'); this.emit('game'); });
     c.on('set_player_game_type', p => { this.game.gameMode = String(p.gamemode || this.game.gameMode); this.emit('game'); });
     c.on('player_list', p => this._spielerliste(p));
     c.on('respawn', p => this._respawn(p));
@@ -518,6 +527,7 @@ class BedrockBot extends EventEmitter {
     const filterAn = process.env.MC_BEDROCK_PACKET_FILTER !== '0' && PFLICHT.every(n => id[n] != null);
     const lesen = new Set([...GELESEN, ...zusatz].map(n => id[n]).filter(n => n != null));
     const eigene = new Set(NUR_EIGENE.map(n => id[n]).filter(n => n != null));
+    const welt = new Map(WELT_PAKETE.filter(n => id[n] != null).map(n => [id[n], n]));
     const original = c.readPacket.bind(c);
     this.uebersprungen = 0;
     c.readPacket = (paket) => {
@@ -527,6 +537,7 @@ class BedrockBot extends EventEmitter {
         if (kopf !== null) {
           nr = Number(kopf & 0x3ffn);
           if (filterAn) {
+            if (welt.has(nr) && this._steuerung) { this._steuerung.roh(welt.get(nr), paket); this.uebersprungen++; this._lebenszeichen(); return; }
             if (!lesen.has(nr)) { this.uebersprungen++; this._lebenszeichen(); return; }
             if (eigene.has(nr) && this._runtimeId != null) {
               const [rid] = varintLesen(paket, pos);
@@ -632,6 +643,7 @@ class BedrockBot extends EventEmitter {
     this._beendet = true;
     for (const [, w] of this._wartend) w.resolve(false);
     this._wartend.clear();
+    try { this._steuerung?.stop(); } catch {}
     try { this.client?.close(); } catch {}
     this.emit('end', grund);
   }
@@ -728,6 +740,8 @@ class BedrockBot extends EventEmitter {
     this.entity.yaw = p.yaw;
     this.entity.pitch = p.pitch;
     this.entity.onGround = !!p.on_ground;
+    // Vom Server versetzt (Geyser schickt Java-Teleports so): beim Steuern bestätigen
+    if (p.mode !== 'rotation') this._steuerung?.teleport();
     this.emit('move');
   }
 
@@ -1216,25 +1230,40 @@ class BedrockBot extends EventEmitter {
     this._heldAktualisieren();
   }
 
-  // Für Funktionen, die es bei Bedrock (noch) nicht gibt: nichts tun statt abstürzen
-  setControlState() {}
-  clearControlStates() {}
-  getControlState() { return false; }
-  look(yaw, pitch) { this.entity.yaw = yaw; this.entity.pitch = pitch; return Promise.resolve(); }
-  lookAt() { return Promise.resolve(); }
-  swingArm() {
-    try { this.client.queue('animate', { action_id: 'swing_arm', runtime_entity_id: this._runtimeId, data: 0, has_swing_source: false }); } catch {}
+  // ---------- Steuerung (bedrock-steuerung.js) ----------
+  setControlState(taste, an) { this._steuerung?.setControlState(taste, an); }
+  clearControlStates() { this._steuerung?.clearControlStates(); }
+  getControlState(taste) { return !!this._steuerung?.tasten[taste]; }
+  // mineflayer-Konvention (Bogenmaß) -> Bedrock-Grad
+  look(yaw, pitch) {
+    this.entity.yaw = ((Math.PI - yaw) * 180 / Math.PI + 540) % 360 - 180;
+    this.entity.pitch = Math.max(-90, Math.min(90, -pitch * 180 / Math.PI));
+    this._steuerung?._aktivieren();
+    return Promise.resolve();
   }
-  activateItem() {}
+  lookAt(punkt) {
+    if (!punkt) return Promise.resolve();
+    const d = punkt.minus ? punkt.minus(this.entity.position.offset(0, AUGENHOEHE, 0)) : null;
+    if (!d) return Promise.resolve();
+    this.entity.yaw = -Math.atan2(d.x, d.z) * 180 / Math.PI;
+    this.entity.pitch = -Math.atan2(d.y, Math.hypot(d.x, d.z)) * 180 / Math.PI;
+    this._steuerung?._aktivieren();
+    return Promise.resolve();
+  }
+  swingArm() {
+    try { this.client.queue('animate', { action_id: 'swing_arm', runtime_entity_id: this._runtimeId, data: 0, has_swing_source: false, hand: 'main_hand' }); } catch {}
+  }
+  activateItem() { return this._steuerung?.activateItem(); }
   deactivateItem() {}
-  blockAt() { return null; }
-  blockAtCursor() { return null; }
+  blockAt(pos) { return this._steuerung?.blockAt(pos) || null; }
+  blockAtCursor(max) { return this._steuerung?.blockAtCursor(max) || null; }
   entityAtCursor() { return null; }
   findBlock() { return null; }
   findBlocks() { return []; }
-  canDigBlock() { return false; }
-  async dig() { throw new Error('Abbauen geht mit Bedrock-Bots nicht'); }
-  async activateBlock() { throw new Error('Geht mit Bedrock-Bots nicht'); }
+  canDigBlock(b) { return !!this._steuerung?.canDigBlock(b); }
+  dig(block) { return this._steuerung ? this._steuerung.dig(block) : Promise.reject(new Error('Steuerung nicht verfügbar')); }
+  stopDigging() { this._steuerung?.stopDigging(); }
+  async activateBlock(block) { if (!this._steuerung) throw new Error('Steuerung nicht verfügbar'); return this._steuerung.activateBlock(block); }
   async activateEntity() { throw new Error('Geht mit Bedrock-Bots nicht'); }
   async openContainer() { throw new Error('Geht mit Bedrock-Bots nicht'); }
   attack() {}
