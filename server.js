@@ -6461,6 +6461,64 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .ac-rand-input { width: 86px; }
   .account-row.acc-folded .account-name-line { margin-bottom: 0; }
 
+  /* ---------- Kopfzeile wie eine App: Titel, Server, ☰ ---------- */
+  .top-bar.app-kopf { position: sticky; top: 0; z-index: 35; flex-wrap: nowrap; align-items: center; gap: 14px;
+    margin: -24px -24px 18px; padding: 12px 24px; background: color-mix(in srgb, var(--bg-body) 82%, transparent);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--card-border); }
+  .app-kopf .kopf-links { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; flex: 1; }
+  .app-kopf h1 { margin: 0; font-size: 20px; white-space: nowrap; }
+  .app-kopf .status-strip { margin-top: 0; }
+  .app-kopf > div > .sub { display: none; }
+  .menue-knopf { width: 40px; height: 40px; padding: 0; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; flex: none; position: relative; }
+  .menue-knopf svg { width: 20px; height: 20px; }
+  .menue-knopf.hat-neu::after { top: 6px; right: 6px; }
+  .menue { position: fixed; top: 64px; right: 16px; width: 340px; max-width: calc(100vw - 24px); max-height: calc(100vh - 80px); overflow-y: auto; z-index: 9000;
+    background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 16px; box-shadow: 0 24px 60px rgba(0,0,0,.45); padding: 8px; }
+  .menue[hidden] { display: none; }
+  .menue-gruppe { padding: 6px 4px 8px; }
+  .menue-gruppe + .menue-gruppe { border-top: 1px solid var(--border-row); }
+  .menue-titel { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-sub); padding: 4px 8px 6px; }
+  .menue .me-box { padding: 8px 10px 4px; }
+  .menue button.small { display: flex; align-items: center; gap: 8px; width: 100%; justify-content: flex-start; text-align: left; margin: 2px 0;
+    border: none; background: transparent; color: var(--text-main); padding: 9px 10px; border-radius: 10px; font-size: 13.5px; box-shadow: none; }
+  .menue button.small:hover { background: var(--bg-input); }
+  .menue button.small.hat-neu::after { position: static; margin-left: auto; }
+  .menue .theme-picker { justify-content: space-between; padding: 4px 10px; }
+  .menue .theme-picker select { width: 180px; margin: 0; }
+  .menue .dash-size-box { display: flex; justify-content: space-between; padding: 6px 10px; font-size: 13px; }
+  .menue .dash-size-box input { flex: 1; width: auto; margin: 0 10px; }
+  .menue-aus { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 13.5px; }
+  .menue-aus span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .menue .menue-aus button.small { flex: none; width: auto; margin: 0; padding: 6px 12px; background: var(--bg-input); }
+  .menue-leer { padding: 4px 10px 6px; font-size: 12.5px; color: var(--text-sub); }
+  @media (max-width: 700px) { .top-bar.app-kopf { margin: -12px -12px 12px; padding: 10px 12px; } .menue { top: 58px; right: 8px; } }
+  /* Modul-Knöpfe (verschieben, eigenes Fenster, ausblenden) */
+  .dash-tools .dash-ico { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-sub); opacity: .55; cursor: pointer; }
+  .dash-tools .dash-ico:hover { opacity: 1; background: var(--bg-input); color: var(--text-main); }
+  .dash-tools .dash-ico svg { width: 15px; height: 15px; }
+  .modul-aus, .modul-ausgelagert { display: none !important; }
+  .mit-werkzeug { flex-wrap: wrap; }
+  .accounts-header.mit-werkzeug > .dash-tools { margin-left: auto; order: 1; }
+  .accounts-header.mit-werkzeug > .account-buttons { order: 2; flex-basis: 100%; }
+  .dash.dash-mobil .dash-ico.nur-pc { display: none; }
+  /* Modul in eigenem Fenster */
+  body.popout { padding: 10px !important; }
+  body.popout .top-bar, body.popout .verw-drawer, body.popout .menue { display: none !important; }
+  body.popout .dash { display: flex !important; flex-direction: column; }
+  body.popout .dash > .card:not(.popout-modul) { display: none !important; }
+  body.popout .dash > .card.popout-modul { width: auto !important; height: auto !important; min-height: calc(100vh - 34px); }
+  body.popout .dash-grip, body.popout .dash-resize, body.popout .dash-ico { display: none !important; }
+  body.popout .dash > .card.popout-modul #chatlog { height: calc(100vh - 230px) !important; }
+  /* Reihe als eigenes Modul */
+  .reihe-modul .reihe { border: none; padding: 0; margin: 0; }
+  .reihe-modul .reihe-kopf strong, .reihe-modul .reihe-kopf [data-reihe-fold], .reihe-modul .reihe-kopf [data-reihe-hoch], .reihe-modul .reihe-kopf [data-reihe-runter], .reihe-modul .reihe-kopf [data-reihe-weg], .reihe-modul .reihe-kopf [data-reihe-name] { display: none; }
+  .reihe-modul .reihe-kopf { border-bottom: none; padding-top: 0; }
+  .reihe-modul [data-reihe-modul] { display: none; }
+  .reihe-modul .reihe.zu .reihe-body { display: block; }
+  .reihe-modul-host { min-height: 40px; }
+  /* Steuerung aufgeteilt */
+  .modul-bot { font-size: 12px; color: var(--text-sub); margin: -4px 0 8px; }
+
   /* Verwaltung als Seitenfenster */
   .hdr-btns { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
   .verw-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: 480px; max-width: 100vw; z-index: 40;
@@ -7483,6 +7541,51 @@ initRoamingCat();
 const socket = io();
 
 const accountListEl = document.getElementById('accountList');
+
+// ---------- Reihen als eigene Module (pro Gerät) ----------
+// Jede so markierte Reihe bekommt eine eigene Karte im Raster. Die Account-Liste
+// zeichnet ihre Accounts dort hinein; Klicks, Ziehen usw. funktionieren gleich,
+// weil die Liste ihre Listener auch an diese Karten hängt.
+var reihenModule = {};
+try { reihenModule = JSON.parse(localStorage.getItem('reihenModule') || '{}') || {}; } catch (e) { reihenModule = {}; }
+var reihenHosts = [];
+(function () {
+  var nach = accountListEl.closest('.card');
+  if (!nach) return;
+  Object.keys(reihenModule).forEach(function (id) {
+    if (!/^[a-z0-9]{1,16}$/i.test(id)) return;
+    var c = document.createElement('div');
+    c.className = 'card reihe-modul';
+    c.setAttribute('data-fold', 'reihe-' + id);
+    c.innerHTML = '<div class="accounts-header"><h2 style="margin:0;"></h2><div class="account-buttons">' +
+      '<button class="small ghost" title="Diese Reihe wieder in der Account-Liste zeigen">⧉ Zurück in die Liste</button></div></div>' +
+      '<div class="reihe-modul-host" data-modul-reihe="' + id + '"></div>';
+    c.querySelector('h2').textContent = String(reihenModule[id] || 'Reihe').slice(0, 40);
+    c.querySelector('button').addEventListener('click', function () {
+      delete reihenModule[id];
+      try { localStorage.setItem('reihenModule', JSON.stringify(reihenModule)); } catch (e) {}
+      location.reload();
+    });
+    nach.parentNode.insertBefore(c, nach.nextSibling);
+    nach = c;
+    reihenHosts.push(c.querySelector('.reihe-modul-host'));
+  });
+  if (!reihenHosts.length) return;
+  var oAdd = accountListEl.addEventListener.bind(accountListEl);
+  accountListEl.addEventListener = function (t, fn, o) { oAdd(t, fn, o); reihenHosts.forEach(function (h) { h.addEventListener(t, fn, o); }); };
+  var oContains = accountListEl.contains.bind(accountListEl);
+  accountListEl.contains = function (n) { return oContains(n) || reihenHosts.some(function (h) { return h.contains(n); }); };
+  var oAlle = accountListEl.querySelectorAll.bind(accountListEl);
+  accountListEl.querySelectorAll = function (sel) {
+    var a = [].slice.call(oAlle(sel));
+    reihenHosts.forEach(function (h) { a = a.concat([].slice.call(h.querySelectorAll(sel))); });
+    return a;
+  };
+  var oEins = accountListEl.querySelector.bind(accountListEl);
+  accountListEl.querySelector = function (sel) {
+    return oEins(sel) || reihenHosts.map(function (h) { return h.querySelector(sel); }).filter(Boolean)[0] || null;
+  };
+})();
 const chatlogEl = document.getElementById('chatlog');
 const chatAccountSelect = document.getElementById('chatAccountSelect');
 const chatServerSelect = document.getElementById('chatServerSelect');
@@ -8358,6 +8461,7 @@ async function stopAllAccounts() {
             '<button class="small ghost" data-reihe-stop="' + e + '" title="Alle Accounts dieser Reihe stoppen">■</button>' +
             '<button class="icon-btn ghost" data-reihe-hoch="' + e + '" title="Reihe nach oben">▲</button>' +
             '<button class="icon-btn ghost" data-reihe-runter="' + e + '" title="Reihe nach unten">▼</button>' +
+            '<button class="icon-btn ghost" data-reihe-modul="' + e + '" title="Als eigenes Modul – frei verschiebbar, z.B. neben andere Listen">⧉</button>' +
             '<button class="icon-btn ghost" data-reihe-name="' + e + '" title="Umbenennen">✎</button>' +
             '<button class="icon-btn ghost" data-reihe-weg="' + e + '" title="Reihe löschen (die Accounts bleiben)">✕</button>'
           : '') +
@@ -8372,10 +8476,28 @@ async function stopAllAccounts() {
     var nachName = {}, benutzt = {};
     gruppen.forEach(function (g) { nachName[g.root] = g; });
     var html = '';
+    var imModul = {};
+    reihenHosts.forEach(function (h) { imModul[h.getAttribute('data-modul-reihe')] = h; });
     ansicht.reihen.forEach(function (r) {
       var gs = r.accounts.map(function (n) { return nachName[n]; }).filter(function (g) { return g && !benutzt[g.root]; });
       gs.forEach(function (g) { benutzt[g.root] = 1; });
+      if (imModul[r.id]) {
+        // Reihe hat eine eigene Karte
+        var host = imModul[r.id];
+        host.innerHTML = reiheHtml(r, gs);
+        var h2 = host.closest('.card').querySelector('h2');
+        if (h2 && h2.firstChild && h2.firstChild.nodeType === 3 && h2.firstChild.nodeValue !== r.name) {
+          h2.firstChild.nodeValue = r.name;
+          reihenModule[r.id] = r.name;
+          try { localStorage.setItem('reihenModule', JSON.stringify(reihenModule)); } catch (e) {}
+        }
+        delete imModul[r.id];
+        return;
+      }
       html += reiheHtml(r, gs);
+    });
+    Object.keys(imModul).forEach(function (id) {
+      imModul[id].innerHTML = '<div class="reihe-leer sub">Diese Reihe gibt es nicht mehr – „⧉ Zurück in die Liste“ entfernt das Modul.</div>';
     });
     var rest = ansicht.ohneReihe.map(function (n) { return nachName[n]; }).filter(function (g) { return g && !benutzt[g.root]; });
     rest.forEach(function (g) { benutzt[g.root] = 1; });
@@ -8424,6 +8546,12 @@ async function stopAllAccounts() {
     var r2;
     if ((t = e.target.closest('[data-reihe-ausl]')) && (r2 = reiheFinden(t.getAttribute('data-reihe-ausl')))) {
       r2.auslassen = !r2.auslassen; ansichtSpeichern(); renderList(accounts); return;
+    }
+    if ((t = e.target.closest('[data-reihe-modul]')) && (r2 = reiheFinden(t.getAttribute('data-reihe-modul')))) {
+      reihenModule[r2.id] = r2.name;
+      try { localStorage.setItem('reihenModule', JSON.stringify(reihenModule)); } catch (x) {}
+      location.reload();
+      return;
     }
     if ((t = e.target.closest('[data-reihe-name]')) && (r2 = reiheFinden(t.getAttribute('data-reihe-name')))) {
       var n = prompt('Neuer Name der Reihe:', r2.name);
@@ -9111,8 +9239,9 @@ async function stopAllAccounts() {
   // Laufend aktualisieren, solange der Steuerung-Tab sichtbar ist
   setInterval(function () {
     if (document.hidden) return;
-    var card = document.getElementById('detailsBox');
-    if (!card || !card.offsetParent) return; // Tab nicht sichtbar
+    var card = document.getElementById('detailsBox'), inv = document.getElementById('detailsInv');
+    var invKarte = inv && inv.closest('.card');
+    if (!(card && card.offsetParent) && !(invKarte && invKarte.offsetParent)) return; // nichts davon sichtbar
     updateDetails();
   }, 1500);
 
@@ -9788,6 +9917,58 @@ async function stopAllAccounts() {
   var ME = window.PANEL_ME || {};
   var zu = lade('foldedCards') || {};
 
+  var SVG = {
+    menue: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
+    auge: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+    fenster: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-8 8"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>'
+  };
+  // Modul allein in eigenem Fenster? (?modul=<Schlüssel>)
+  var nurModul = null;
+  try { nurModul = new URLSearchParams(location.search).get('modul'); } catch (e) {}
+  if (nurModul) document.body.classList.add('popout');
+
+  // ---------- Steuerung aufteilen: Bewegung / Bot-Werte / Inventar ----------
+  (function () {
+    var h = [].slice.call(document.querySelectorAll('.card h2')).filter(function (x) { return x.firstChild && String(x.firstChild.textContent).trim() === 'Steuerung'; })[0];
+    var karte = h && h.closest('.card');
+    var box = document.getElementById('detailsBox'), inv = document.getElementById('detailsInv');
+    if (!karte || !box || !inv) return;
+    var geteilt = lade('steuerungGeteilt') === true;
+    var tk = document.createElement('button');
+    tk.className = 'small ghost';
+    tk.style.cssText = 'margin-left:10px;font-size:12px;padding:3px 9px;';
+    tk.textContent = geteilt ? 'Zusammenfügen' : 'Aufteilen';
+    tk.title = geteilt ? 'Bot-Werte und Inventar wieder in diese Karte holen' : 'Bot-Werte und Inventar als eigene Module, die du frei hinstellen kannst';
+    tk.addEventListener('click', function (e) { e.stopPropagation(); merke('steuerungGeteilt', !geteilt); location.reload(); });
+    h.appendChild(tk);
+    if (!geteilt) return;
+    var neu = function (titel, key) {
+      var c = document.createElement('div');
+      c.className = 'card steuer-teil';
+      c.setAttribute('data-fold', key);
+      c.innerHTML = '<h2>' + titel + '</h2><div class="modul-bot"></div>';
+      return c;
+    };
+    var werte = neu('Bot-Werte', 'steuer-werte'), invKarte = neu('Inventar', 'steuer-inventar');
+    var invBox = document.createElement('div');
+    invBox.className = 'details-box';
+    invBox.appendChild(inv);
+    inv.style.marginTop = '0'; inv.style.borderTop = 'none'; inv.style.paddingTop = '0';
+    werte.appendChild(box);
+    invKarte.appendChild(invBox);
+    karte.parentNode.insertBefore(invKarte, karte.nextSibling);
+    karte.parentNode.insertBefore(werte, karte.nextSibling);
+    var sel = document.getElementById('controlAccountSelect');
+    var bot = function () {
+      var o = sel && sel.selectedOptions && sel.selectedOptions[0];
+      var t = o && o.value ? o.textContent : '';
+      document.querySelectorAll('.steuer-teil .modul-bot').forEach(function (el) { el.textContent = t ? 'Bot: ' + t : 'Kein Account – in „Steuerung“ einen wählen.'; });
+    };
+    if (sel) sel.addEventListener('change', bot);
+    setInterval(bot, 3000);
+    setTimeout(bot, 500);
+  })();
+
   // ---------- Verwaltung als Seitenfenster rechts (nur Admins) ----------
   var drawer = document.getElementById('verwDrawer');
   var vGrid = document.getElementById('verwaltungGrid');
@@ -9996,9 +10177,80 @@ async function stopAllAccounts() {
 
     // Nach einem Update: Neuigkeiten einmal von selbst zeigen
     hmLaden().then(function () {
-      if (neuesteId() && neuesteId() !== gesehen()) setTimeout(function () { if (ov.hidden) hmOeffnen('neu'); }, 900);
+      if (neuesteId() && neuesteId() !== gesehen() && !nurModul) setTimeout(function () { if (ov.hidden) hmOeffnen('neu'); }, 900);
     });
   }
+
+  // ---------- ☰-Menü: Kopfzeile nur mit Titel und Servern, alles andere hier ----------
+  var menue = null, menueAnsicht = null, menueAusGruppe = null;
+  var topBar = document.querySelector('.top-bar');
+  if (topBar && pick && !nurModul) {
+    topBar.classList.add('app-kopf');
+    if (topBar.firstElementChild) topBar.firstElementChild.classList.add('kopf-links');
+    var mk = document.createElement('button');
+    mk.className = 'small ghost menue-knopf';
+    mk.title = 'Menü';
+    mk.setAttribute('aria-label', 'Menü');
+    mk.innerHTML = SVG.menue;
+    topBar.appendChild(mk);
+    menue = document.createElement('div');
+    menue.className = 'menue';
+    menue.hidden = true;
+    document.body.appendChild(menue);
+    var gruppe = function (titel) {
+      var g = document.createElement('div');
+      g.className = 'menue-gruppe';
+      if (titel) g.innerHTML = '<div class="menue-titel">' + titel + '</div>';
+      menue.appendChild(g);
+      return g;
+    };
+    var gWer = gruppe(''), gNav = gruppe('Panel');
+    menueAnsicht = gruppe('Ansicht');
+    menueAusGruppe = gruppe('Ausgeblendete Module');
+    var gKonto = gruppe('Konto');
+    var meBox = pick.querySelector('.me-box');
+    if (meBox) gWer.appendChild(meBox); else gWer.remove();
+    [].slice.call(pick.querySelectorAll('.theme-picker')).forEach(function (t) {
+      var l = t.querySelector('label'); if (l) l.textContent = l.textContent.replace(/:\s*$/, '');
+      menueAnsicht.appendChild(t);
+    });
+    var reihenfolge = ['Verwaltung', 'Hilfe', 'Neu'];
+    [].slice.call(reihe.querySelectorAll('button')).sort(function (a, b) {
+      var ia = reihenfolge.findIndex(function (w) { return a.textContent.indexOf(w) >= 0; });
+      var ib = reihenfolge.findIndex(function (w) { return b.textContent.indexOf(w) >= 0; });
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    }).forEach(function (b) {
+      var t = b.textContent;
+      // Einheitlich mit Symbol
+      if (t === 'Layout zurücksetzen') b.textContent = '↺ Layout zurücksetzen';
+      else if (t === 'Passwort ändern') b.textContent = '🔑 Passwort ändern';
+      else if (t === 'Abmelden') b.textContent = '🚪 Abmelden';
+      t = b.textContent;
+      var ziel = /Verwaltung|Hilfe|Neu/.test(t) ? gNav : /Abmelden|Passwort/.test(t) ? gKonto : menueAnsicht;
+      b.classList.remove('ghost');
+      ziel.appendChild(b);
+      b.addEventListener('click', function () { if (!/Sparmodus|Extras/.test(b.textContent)) menueZu(); });
+    });
+    pick.style.display = 'none';
+    var menueZu = function () { menue.hidden = true; };
+    mk.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (!menue.hidden) { menueZu(); return; }
+      if (typeof window.panelModulMenue === 'function') window.panelModulMenue(menueAusGruppe);
+      var r = mk.getBoundingClientRect();
+      menue.style.top = Math.round(r.bottom + 8) + 'px';
+      menue.hidden = false;
+    });
+    document.addEventListener('click', function (e) { if (!menue.hidden && !menue.contains(e.target) && !mk.contains(e.target)) menueZu(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') menueZu(); });
+    // Roter Punkt bei Neuigkeiten auch am ☰
+    if (typeof neuKnopf !== 'undefined' && neuKnopf && window.MutationObserver) {
+      var punkt = function () { mk.classList.toggle('hat-neu', neuKnopf.classList.contains('hat-neu')); };
+      new MutationObserver(punkt).observe(neuKnopf, { attributes: true, attributeFilter: ['class'] });
+      punkt();
+    }
+  }
+
 
   if (drawer) {
     document.getElementById('verwClose').addEventListener('click', function () { drawerSetzen(false, false); });
@@ -10075,7 +10327,7 @@ async function stopAllAccounts() {
     try { localStorage.setItem('panelZoom', String(DZ)); } catch (e) {}
     neuZeichnen();
   });
-  if (reihe.parentNode) reihe.insertBefore(dzBox, reihe.firstChild);
+  if (menueAnsicht) menueAnsicht.insertBefore(dzBox, menueAnsicht.querySelector('button')); else if (reihe.parentNode) reihe.insertBefore(dzBox, reihe.firstChild);
 
   // Standard-Anordnung aus dem bisherigen Aufbau: links schmal, rechts breit
   var items = [];
@@ -10111,8 +10363,15 @@ async function stopAllAccounts() {
     var head = kopf(it.el);
     var tools = document.createElement('span');
     tools.className = 'dash-tools';
-    tools.innerHTML = '<span class="dash-grip" title="Ziehen zum Verschieben">⠿</span>';
-    if (head) head.appendChild(tools);
+    tools.innerHTML = '<span class="dash-ico nur-pc" data-modul-fenster title="In eigenem Fenster öffnen (z.B. auf dem zweiten Bildschirm)">' + SVG.fenster + '</span>' +
+      '<span class="dash-ico" data-modul-aus title="Ausblenden – wieder einblenden über ☰">' + SVG.auge + '</span>' +
+      '<span class="dash-grip" title="Ziehen zum Verschieben">⠿</span>';
+    if (head && head.tagName !== 'H2' && head.querySelector('h2')) {
+      // Kopf mit Knöpfen (Accounts, Chat ...): Werkzeuge direkt hinter den Titel
+      var hh = head.querySelector('h2');
+      hh.parentNode.insertBefore(tools, hh.nextSibling);
+      head.classList.add('mit-werkzeug');
+    } else if (head) head.appendChild(tools);
     var rs = document.createElement('div');
     rs.className = 'dash-resize';
     rs.title = 'Ziehen = Größe ändern · Doppelklick = Größe automatisch';
@@ -10121,7 +10380,7 @@ async function stopAllAccounts() {
 
   function speichern() {
     // Auf Handy/iPad hochkant (eine Spalte) die Anordnung vom PC nicht ueberschreiben
-    if (mobil) return;
+    if (mobil || nurModul) return;
     var o = { v: 2, items: {} };
     items.forEach(function (it) { o.items[it.key] = { x: it.x, y: it.y, w: it.w, h: it.h, auto: it.auto }; });
     merke('panelLayout2', o);
@@ -10226,6 +10485,124 @@ async function stopAllAccounts() {
     zeichnenTimer = setTimeout(function () { if (drag) return; anordnen(null); zeichnen(); }, 30);
   }
   window.dashNeuZeichnen = neuZeichnen;
+
+  // ---------- Module ausblenden / in eigenem Fenster ----------
+  var ausgeblendet = lade('panelAusgeblendet') || {};
+  function titelVon(it) {
+    var h = it.el.querySelector('h2');
+    return h ? String(h.firstChild ? h.firstChild.textContent : h.textContent).trim() : it.key;
+  }
+  function ausgelagertLesen() {
+    var o = lade('panelAusgelagert') || {}, jetzt = Date.now(), r = {};
+    Object.keys(o).forEach(function (k) { if (k.indexOf('__') !== 0 && jetzt - o[k] < 15000) r[k] = o[k]; });
+    return r;
+  }
+  var ausgelagertStand = '';
+  function moduleAnwenden() {
+    var aus = nurModul ? {} : ausgelagertLesen();
+    ausgelagertStand = Object.keys(aus).sort().join(',');
+    items.forEach(function (it) {
+      it.el.classList.toggle('modul-aus', !nurModul && !!ausgeblendet[it.key]);
+      it.el.classList.toggle('modul-ausgelagert', !!aus[it.key]);
+    });
+  }
+  function modulAusblenden(key, aus) {
+    if (aus) ausgeblendet[key] = 1; else delete ausgeblendet[key];
+    merke('panelAusgeblendet', ausgeblendet);
+    moduleAnwenden();
+    neuZeichnen();
+    if (menueAusGruppe && menue && !menue.hidden) window.panelModulMenue(menueAusGruppe);
+  }
+  var fenster = {};
+  function modulFenster(it) {
+    var r = it.el.getBoundingClientRect();
+    var w = Math.max(420, Math.min(1100, Math.round(r.width) + 40)), hh = Math.max(500, Math.min(window.screen.availHeight - 80, Math.round(r.height) + 80));
+    var win = window.open('/?modul=' + encodeURIComponent(it.key), 'afkmodul_' + it.key.replace(/[^a-z0-9]/gi, '_'), 'popup=yes,width=' + w + ',height=' + hh);
+    if (!win) { alert('Der Browser hat das neue Fenster blockiert. Bitte Pop-ups für diese Seite erlauben.'); return; }
+    fenster[it.key] = win;
+    var o = lade('panelAusgelagert') || {};
+    o[it.key] = Date.now();
+    merke('panelAusgelagert', o);
+    moduleAnwenden();
+    neuZeichnen();
+  }
+  function modulZurueck(key) {
+    var o = lade('panelAusgelagert') || {};
+    delete o[key];
+    o.__zurueck = key;
+    merke('panelAusgelagert', o);
+    try { if (fenster[key] && !fenster[key].closed) fenster[key].close(); } catch (e) {}
+    moduleAnwenden();
+    neuZeichnen();
+  }
+  dash.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-modul-aus], [data-modul-fenster]');
+    if (!t) return;
+    e.stopPropagation();
+    var it = items.filter(function (x) { return x.el === t.closest('.dash-item'); })[0];
+    if (!it) return;
+    if (t.hasAttribute('data-modul-aus')) modulAusblenden(it.key, true); else modulFenster(it);
+  });
+
+  // Einträge für "Ausgeblendete Module" im ☰-Menü
+  window.panelModulMenue = function (g) {
+    [].slice.call(g.querySelectorAll('.menue-aus, .menue-leer')).forEach(function (x) { x.remove(); });
+    var aus = ausgelagertLesen();
+    var liste = items.filter(function (it) { return ausgeblendet[it.key] || aus[it.key]; });
+    if (!liste.length) {
+      var leer = document.createElement('div');
+      leer.className = 'menue-leer';
+      leer.textContent = 'Alle Module sind sichtbar. Ausblenden geht mit dem Auge oben an jedem Modul.';
+      g.appendChild(leer);
+      return;
+    }
+    liste.forEach(function (it) {
+      var z = document.createElement('div');
+      z.className = 'menue-aus';
+      var fen = !!aus[it.key];
+      z.innerHTML = '<span></span><button class="small">' + (fen ? 'Zurückholen' : 'Einblenden') + '</button>';
+      z.querySelector('span').textContent = (fen ? '↗ ' : '') + titelVon(it);
+      z.querySelector('span').title = fen ? 'Ist gerade in einem eigenen Fenster offen' : 'Ausgeblendet';
+      z.querySelector('button').addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (fen) modulZurueck(it.key); else modulAusblenden(it.key, false);
+        window.panelModulMenue(g);
+      });
+      g.appendChild(z);
+    });
+  };
+
+  if (nurModul) {
+    var mod = items.filter(function (it) { return it.key === nurModul; })[0];
+    if (mod) {
+      mod.el.classList.add('popout-modul');
+      document.title = titelVon(mod) + ' – AFK Manager';
+    } else {
+      document.body.insertAdjacentHTML('afterbegin', '<div class="card" style="margin:20px">Dieses Modul gibt es hier nicht (mehr). Fenster schließen.</div>');
+    }
+    var puls = function () {
+      var o = lade('panelAusgelagert') || {};
+      if (o.__zurueck === nurModul) { delete o.__zurueck; merke('panelAusgelagert', o); window.close(); return; }
+      o[nurModul] = Date.now();
+      merke('panelAusgelagert', o);
+    };
+    puls();
+    setInterval(puls, 4000);
+    window.addEventListener('pagehide', function () {
+      var o = lade('panelAusgelagert') || {};
+      delete o[nurModul];
+      merke('panelAusgelagert', o);
+    });
+  } else {
+    // Fenster zu (oder abgestürzt) -> Modul taucht wieder auf
+    var pruefen = function () {
+      var jetzt = Object.keys(ausgelagertLesen()).sort().join(',');
+      if (jetzt !== ausgelagertStand) { moduleAnwenden(); neuZeichnen(); }
+    };
+    window.addEventListener('storage', function (e) { if (e.key === 'panelAusgelagert') pruefen(); });
+    setInterval(pruefen, 5000);
+  }
+  moduleAnwenden();
 
   anordnen(null);
   zeichnen();

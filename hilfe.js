@@ -4,6 +4,28 @@
 // Neuer Eintrag in NEUIGKEITEN = neue id -> das Fenster "Neu" geht nach dem Update einmal auf.
 const NEUIGKEITEN = [
   {
+    "id": "2026-12-27-app",
+    "datum": "27.12.2026",
+    "titel": "Neues Aussehen: aufgeräumt wie eine App",
+    "punkte": [
+      {
+        "text": "Oben stehen nur noch der Titel und deine Server mit den Online-Zahlen. Alles andere steckt im **☰-Menü** rechts oben."
+      },
+      {
+        "text": "**Module ausblenden:** Mit dem 👁 oben an jedem Modul. Wieder einblenden über ☰ → „Ausgeblendete Module“."
+      },
+      {
+        "text": "**Eigenes Fenster:** Mit ↗ öffnest du ein Modul allein in einem neuen Fenster, z.B. auf dem zweiten Bildschirm. Fenster zu = Modul ist wieder im Panel."
+      },
+      {
+        "text": "**Steuerung aufteilen:** „Aufteilen“ in der Steuerung macht Bot-Werte und Inventar zu eigenen Modulen – „Zusammenfügen“ holt sie zurück."
+      },
+      {
+        "text": "**Reihen als Modul:** Mit ⧉ an einer Reihe wird sie zu einer eigenen Karte, die du z.B. neben andere Listen stellst."
+      }
+    ]
+  },
+  {
     "id": "2026-12-24-fixes",
     "datum": "24.12.2026",
     "titel": "Chat und Discord aufgeräumt",
@@ -115,7 +137,7 @@ const HILFE = [
     "id": "start",
     "icon": "🚀",
     "titel": "Erste Schritte",
-    "text": "So bekommst du deinen ersten Bot online:\n\n- Öffne **⚙️ Verwaltung** und trag bei **Account hinzufügen** den Minecraft-Namen ein. Wähle Java oder Bedrock und den Server.\n- Klick auf **▶ Start** beim Account.\n- Oben erscheint ein **Microsoft-Login-Code** (auch in Discord). Klick auf den Link, melde dich mit dem Microsoft-Konto **dieses** Accounts an – fertig.\n\nDer Login wird gespeichert, danach braucht der Account keinen Code mehr.\n\n{{bild:hinzufuegen.jpg|Account hinzufügen (in der Verwaltung)}}\n\nGibt es noch keinen Server, legst du ihn zuerst unter **Server verwalten** an."
+    "text": "So bekommst du deinen ersten Bot online:\n\n- Öffne **☰ → ⚙️ Verwaltung** und trag bei **Account hinzufügen** den Minecraft-Namen ein. Wähle Java oder Bedrock und den Server.\n- Klick auf **▶ Start** beim Account.\n- Oben erscheint ein **Microsoft-Login-Code** (auch in Discord). Klick auf den Link, melde dich mit dem Microsoft-Konto **dieses** Accounts an – fertig.\n\nDer Login wird gespeichert, danach braucht der Account keinen Code mehr.\n\n{{bild:hinzufuegen.jpg|Account hinzufügen (in der Verwaltung)}}\n\nGibt es noch keinen Server, legst du ihn zuerst unter **Server verwalten** an."
   },
   {
     "id": "accounts",
@@ -127,7 +149,7 @@ const HILFE = [
     "id": "reihen",
     "icon": "🗂️",
     "titel": "Reihen und Sortieren",
-    "text": "Mit Reihen hältst du Ordnung, z.B. eine Reihe für deine Accounts und eine für die deines Freundes.\n\n{{bild:reihen.jpg|Zwei Reihen mit ihren Knöpfen}}\n\n- **＋ Reihe** (oben bei den Accounts) legt eine neue Reihe an.\n- **⠿ ziehen** – Accounts an dem Griff links neben dem Namen verschieben: umsortieren oder in eine andere Reihe ziehen. Geht mit Maus und Finger.\n- In der Reihe: **▶ / ■** startet bzw. stoppt alle Accounts darin, **▲ ▼** verschiebt die Reihe, **✎** benennt sie um, **✕** löscht sie (die Accounts bleiben und landen unter „Ohne Reihe“).\n- Ein Klick auf den Namen klappt die Reihe ein oder aus.\n\n{{bild:ziehen.jpg|Beim Ziehen zeigt die blaue Linie, wo der Account landet}}\n\nJeder Panel-Benutzer hat **seine eigenen** Reihen und seine eigene Reihenfolge."
+    "text": "Mit Reihen hältst du Ordnung, z.B. eine Reihe für deine Accounts und eine für die deines Freundes.\n\n{{bild:reihen.jpg|Zwei Reihen mit ihren Knöpfen}}\n\n- **＋ Reihe** (oben bei den Accounts) legt eine neue Reihe an.\n- **⠿ ziehen** – Accounts an dem Griff links neben dem Namen verschieben: umsortieren oder in eine andere Reihe ziehen. Geht mit Maus und Finger.\n- In der Reihe: **▶ / ■** startet bzw. stoppt alle Accounts darin, **▲ ▼** verschiebt die Reihe, **✎** benennt sie um, **✕** löscht sie (die Accounts bleiben und landen unter „Ohne Reihe“).\n- Ein Klick auf den Namen klappt die Reihe ein oder aus.\n- **⧉** macht die Reihe zu einem **eigenen Modul**: eine eigene Karte, die du frei hinstellst – z.B. „Meine“ und „Freund“ nebeneinander. „⧉ Zurück in die Liste“ holt sie wieder in die Accounts-Karte.\n\n{{bild:ziehen.jpg|Beim Ziehen zeigt die blaue Linie, wo der Account landet}}\n\nJeder Panel-Benutzer hat **seine eigenen** Reihen und seine eigene Reihenfolge."
   },
   {
     "id": "alle",
@@ -145,7 +167,7 @@ const HILFE = [
     "id": "steuerung",
     "icon": "🎮",
     "titel": "Steuerung: Laufen, Klicken, Inventar",
-    "text": "In der Karte **Steuerung** bewegst du einen Bot wie im Spiel.\n\n{{bild:steuerung.jpg|Steuerung mit Werten, Inventar und Tasten}}\n\n- **W A S D** laufen, **⤒** springen, **Schleichen**, **Absteigen**.\n- **Linksklick** baut den Block ab, auf den der Bot schaut. **Rechtsklick** benutzt einen Block (Kiste, Tür, Knopf) oder das Item in der Hand.\n- **1–9** wählt den Hotbar-Platz, **Drop / Drop Stack** wirft das Item in der Hand weg.\n- **Inventar:** Klick nimmt/legt ab, Rechtsklick halbiert, Shift+Klick verschiebt schnell. Auf das rote Feld ziehen wirft weg. Mit dem Crafting-Feld kannst du craften.\n- Fährst du über eine Shulkerkiste, siehst du ihren Inhalt, Karten zeigen ihr Bild.\n\nDas klappt mit Java- und Bedrock-Accounts. Bei Bedrock fehlt nur das Angreifen von Mobs/Spielern."
+    "text": "In der Karte **Steuerung** bewegst du einen Bot wie im Spiel.\n\n{{bild:steuerung.jpg|Steuerung mit Werten, Inventar und Tasten}}\n\n- **W A S D** laufen, **⤒** springen, **Schleichen**, **Absteigen**.\n- **Linksklick** baut den Block ab, auf den der Bot schaut. **Rechtsklick** benutzt einen Block (Kiste, Tür, Knopf) oder das Item in der Hand.\n- **1–9** wählt den Hotbar-Platz, **Drop / Drop Stack** wirft das Item in der Hand weg.\n- **Inventar:** Klick nimmt/legt ab, Rechtsklick halbiert, Shift+Klick verschiebt schnell. Auf das rote Feld ziehen wirft weg. Mit dem Crafting-Feld kannst du craften.\n- Fährst du über eine Shulkerkiste, siehst du ihren Inhalt, Karten zeigen ihr Bild.\n\n**Aufteilen:** Der Knopf „Aufteilen“ neben dem Titel macht **Bot-Werte** und **Inventar** zu eigenen Modulen, die du frei hinstellen kannst. „Zusammenfügen“ holt sie wieder in die Steuerung.\n\nDas klappt mit Java- und Bedrock-Accounts. Bei Bedrock fehlt nur das Angreifen von Mobs/Spielern."
   },
   {
     "id": "bedrock",
@@ -157,13 +179,13 @@ const HILFE = [
     "id": "server",
     "icon": "🌐",
     "titel": "Server verwalten",
-    "text": "Unter **⚙️ Verwaltung → Server verwalten** legst du die Minecraft-Server an.\n\n{{bild:server.jpg|Server mit Bedrock-Port}}\n\n- Anzeigename, Adresse und Port eintragen, **＋**. Port leer = Standard.\n- **Bedrock-Port** stellst du direkt beim Server ein.\n- **Löschen** geht immer, auch wenn Accounts darauf sind: Die werden gestoppt und stehen auf **„Kein Server“**. Sie starten dann nicht mehr, bis du beim Account unter **Server wählen** einen neuen aussuchst.\n- Oben in der Kopfzeile siehst du pro Server, wie viele deiner Bots online sind."
+    "text": "Unter **☰ → ⚙️ Verwaltung → Server verwalten** legst du die Minecraft-Server an.\n\n{{bild:server.jpg|Server mit Bedrock-Port}}\n\n- Anzeigename, Adresse und Port eintragen, **＋**. Port leer = Standard.\n- **Bedrock-Port** stellst du direkt beim Server ein.\n- **Löschen** geht immer, auch wenn Accounts darauf sind: Die werden gestoppt und stehen auf **„Kein Server“**. Sie starten dann nicht mehr, bis du beim Account unter **Server wählen** einen neuen aussuchst.\n- Oben in der Kopfzeile siehst du pro Server, wie viele deiner Bots online sind."
   },
   {
     "id": "benutzer",
     "icon": "👥",
     "titel": "Benutzer, Rechte und Protokoll",
-    "text": "Admins können weiteren Personen Zugang geben (**⚙️ Verwaltung → Benutzer**).\n\n{{bild:benutzer.jpg|Benutzerliste mit Rechten}}\n\n- **Neuer Benutzer:** Name, Passwort und welche Accounts er sehen darf.\n- **Accounts verwalten:** darf eigene Accounts anlegen. Was er anlegt, sieht er automatisch.\n- **Protokoll:** wer wann was im Panel gemacht hat.\n- **Passwort ändern** findest du oben in der Kopfzeile."
+    "text": "Admins können weiteren Personen Zugang geben (**☰ → ⚙️ Verwaltung → Benutzer**).\n\n{{bild:benutzer.jpg|Benutzerliste mit Rechten}}\n\n- **Neuer Benutzer:** Name, Passwort und welche Accounts er sehen darf.\n- **Accounts verwalten:** darf eigene Accounts anlegen. Was er anlegt, sieht er automatisch.\n- **Protokoll:** wer wann was im Panel gemacht hat.\n- **Passwort ändern** und **Abmelden** findest du im ☰-Menü unter „Konto“."
   },
   {
     "id": "alarm",
@@ -174,8 +196,8 @@ const HILFE = [
   {
     "id": "aussehen",
     "icon": "🎨",
-    "titel": "Aussehen, Layout und Sparmodus",
-    "text": "{{bild:kopf.jpg|Einstellungen oben rechts}}\n\n- **Farbschema, Schriftart, Größe** – oben rechts.\n- **Karten verschieben:** am ⠿ oben rechts in jeder Karte ziehen. Die Größe änderst du an der unteren rechten Ecke, mit ▾ am Titel klappst du eine Karte ein.\n- **Layout zurücksetzen** stellt alles wieder auf Standard.\n- **⚡ Sparmodus** schaltet Animationen ab – spart CPU auf schwachen PCs oder bei Fernsteuerung.\n- **Echte Minecraft-Texturen** (Verwaltung): zeigt im Inventar die echten Item-Bilder. Sie werden einmal von Mojang geladen und bleiben auf deinem Rechner."
+    "titel": "Menü, Module und Layout",
+    "text": "Oben siehst du nur den Titel und deine Server mit den Online-Zahlen. Alles andere ist im **☰-Menü** rechts oben.\n\n{{bild:menue.jpg|Das ☰-Menü}}\n\n- **Panel:** Verwaltung, Hilfe und Neuigkeiten.\n- **Ansicht:** Farbschema, Schriftart, Größe aller Karten, ⚡ Sparmodus (schaltet Animationen ab – spart CPU) und Layout zurücksetzen.\n- **Ausgeblendete Module:** hier holst du ausgeblendete Module zurück.\n- **Konto:** Passwort ändern, Abmelden.\n\n**Module** (die Karten) haben oben rechts drei Knöpfe:\n\n{{bild:modul-knoepfe.jpg|↗ eigenes Fenster · 👁 ausblenden · ⠿ verschieben}}\n\n- **⠿ ziehen** verschiebt das Modul frei im Raster, auch neben andere. Die Größe änderst du an der unteren rechten Ecke, mit ▾ am Titel klappst du es ein.\n- **👁** blendet das Modul aus. Zurück geht es über ☰ → „Ausgeblendete Module“.\n- **↗** öffnet das Modul allein in einem **eigenen Fenster** – z.B. die Steuerung auf dem zweiten Bildschirm. Schließt du das Fenster, ist das Modul wieder im Panel (oder über ☰ „Zurückholen“).\n- Die Anordnung wird pro Gerät gespeichert. **Layout zurücksetzen** stellt alles auf Standard.\n- **Echte Minecraft-Texturen** (Verwaltung): zeigt im Inventar die echten Item-Bilder. Sie werden einmal von Mojang geladen und bleiben auf deinem Rechner."
   },
   {
     "id": "probleme",
