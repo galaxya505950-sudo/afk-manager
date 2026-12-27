@@ -4,6 +4,16 @@
 // Neuer Eintrag in NEUIGKEITEN = neue id -> das Fenster "Neu" geht nach dem Update einmal auf.
 const NEUIGKEITEN = [
   {
+    "id": "2026-12-27-gestoppt",
+    "datum": "27.12.2026",
+    "titel": "Gestoppte Bots bleiben aus",
+    "punkte": [
+      {
+        "text": "Bots, die du stoppst (einzeln, mit ■ an der Reihe oder „Alle stoppen“), bleiben jetzt auch nach einem **Neustart oder Update** des Panels aus – bis du sie wieder startest. Vorher sind beim Hochfahren immer alle angegangen."
+      }
+    ]
+  },
+  {
     "id": "2026-12-27-app",
     "datum": "27.12.2026",
     "titel": "Neues Aussehen: aufgeräumt wie eine App",
@@ -155,7 +165,7 @@ const HILFE = [
     "id": "alle",
     "icon": "⚡",
     "titel": "„Alle starten / Alle stoppen“ und Ausnahmen",
-    "text": "**Alle starten** startet deine Accounts nacheinander, in der Reihenfolge, wie du sie siehst. **Alle stoppen** stoppt sie.\n\nDabei werden Accounts **ausgelassen**:\n\n- die ein **anderer Benutzer angelegt** hat (sie zeigen ein Schild „von …“),\n- bei denen du am Account **⊘** eingestellt hast,\n- die in einer Reihe mit **⊘** liegen.\n\nDer Knopf **⚡ / ⊘** schaltet um: ⚡ = macht mit, ⊘ = wird ausgelassen. Ein Schalter am Account geht vor dem der Reihe.\n\nEinzeln starten und stoppen kannst du trotzdem jeden Account, den du siehst. Nach dem Klick steht kurz da, wie viele gestartet und wie viele ausgelassen wurden."
+    "text": "**Alle starten** startet deine Accounts nacheinander, in der Reihenfolge, wie du sie siehst. **Alle stoppen** stoppt sie.\n\nDabei werden Accounts **ausgelassen**:\n\n- die ein **anderer Benutzer angelegt** hat (sie zeigen ein Schild „von …“),\n- bei denen du am Account **⊘** eingestellt hast,\n- die in einer Reihe mit **⊘** liegen.\n\nDer Knopf **⚡ / ⊘** schaltet um: ⚡ = macht mit, ⊘ = wird ausgelassen. Ein Schalter am Account geht vor dem der Reihe.\n\n**Nach einem Neustart oder Update** des Panels gehen alle Bots wieder an – außer denen, die du gestoppt hast (einzeln, mit ■ an der Reihe oder mit „Alle stoppen“). Die bleiben aus, bis du sie wieder startest.\n\nEinzeln starten und stoppen kannst du trotzdem jeden Account, den du siehst. Nach dem Klick steht kurz da, wie viele gestartet und wie viele ausgelassen wurden."
   },
   {
     "id": "chat",

@@ -459,6 +459,14 @@ async function skinHolen(hash) {
 const ACCOUNTS_FILE = path.join(ACCOUNTS_DIR, 'accounts.json');
 const META_FILE = path.join(ACCOUNTS_DIR, 'panel-meta.json');
 let statusNachrichtId = ''; // Discord-Statusnachricht, die immer bearbeitet wird
+// Von Hand gestoppte Bots: bleiben auch nach einem Neustart des Panels aus,
+// bis jemand sie wieder startet
+const manuellGestoppt = new Set();
+function gestopptMerken(name, an) {
+  const vorher = manuellGestoppt.has(name);
+  if (an) manuellGestoppt.add(name); else manuellGestoppt.delete(name);
+  if (vorher !== !!an) { try { saveMeta(); } catch {} }
+}
 const SERVERS_FILE = path.join(ACCOUNTS_DIR, 'servers.json');
 
 // ------------------------------------------------------------
@@ -858,6 +866,7 @@ try {
   const p = JSON.parse(fs.readFileSync(META_FILE, 'utf8'));
   if (typeof p.primary === 'string') primaryName = p.primary;
   if (typeof p.statusNachricht === 'string' && /^\d{5,25}$/.test(p.statusNachricht)) statusNachrichtId = p.statusNachricht;
+  if (Array.isArray(p.gestoppt)) for (const n of p.gestoppt) if (typeof n === 'string' && validAccountName(n)) manuellGestoppt.add(n);
 
   for (const [k, v] of Object.entries(p.autochat || {})) {
     if (validAccountName(k) && Array.isArray(v)) {
@@ -886,7 +895,8 @@ function saveMeta() {
     schedules: Object.fromEntries(schedules),
     alerts: alertKeywords,
     alertIgnore,
-    ...(statusNachrichtId ? { statusNachricht: statusNachrichtId } : {})
+    ...(statusNachrichtId ? { statusNachricht: statusNachrichtId } : {}),
+    gestoppt: [...manuellGestoppt].filter(n => accounts.some(a => a.name === n))
   });
 }
 
@@ -3114,6 +3124,7 @@ async function setupDiscord() {
 
       if (command === 'stop') {
         const name = interaction.options.getString('name', true);
+        if (getAccount(name)) gestopptMerken(name, true);
         const result = await stopBot(name);
 
         await reply(result ? `✅ ${name} wurde gestoppt.` : `❌ ${name} ist nicht gestartet.`);
@@ -4209,6 +4220,7 @@ async function accountUmbenennen(old, nn, { loginNameBehalten = false } = {}) {
     }
 
     if (primaryName === old) primaryName = nn;
+    if (manuellGestoppt.delete(old)) manuellGestoppt.add(nn);
     saveMeta();
     ansichtenUmbenennen(old, nn);
   }
@@ -4478,6 +4490,7 @@ app.post('/api/stop/:name', requireAuth, async (req, res) => {
   }
 
   try {
+    gestopptMerken(name, true);
     return res.json({ ok: await stopBot(name) });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -4578,6 +4591,7 @@ async function nacheinanderStarten(schluessel, liste) {
 }
 
 async function alleStoppen(liste) {
+  for (const acc of liste) gestopptMerken(acc.name, true);
   for (const acc of liste) {
     const active = bots.has(acc.name) || reconnectTimers.has(acc.name) || (accountStatus.get(acc.name) || 'offline') !== 'offline';
     if (!active) continue;
@@ -5267,6 +5281,7 @@ async function startBot(name) {
   }
 
   stoppedBots.delete(name);
+  gestopptMerken(name, false);
 
   const existing = bots.get(name);
 
@@ -5905,6 +5920,11 @@ async function startAllBots() {
   for (const account of [...accounts]) {
     if (shuttingDown) return;
     if (getServer(account.server).id === KEIN_SERVER_ID) continue; // Server wurde entfernt
+    if (manuellGestoppt.has(account.name)) {
+      console.log(`[START] ${account.name} bleibt aus (von Hand gestoppt).`);
+      setBotStatus(account.name, 'offline');
+      continue;
+    }
 
     // Zeitplan sagt "jetzt aus" -> gar nicht erst starten (z.B. Panel-Neustart
     // um 03:00 bei einem Fenster von 08:00 bis 23:00)
