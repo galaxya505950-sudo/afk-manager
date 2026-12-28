@@ -3414,8 +3414,17 @@ function canSee(user, name) {
   const acc = getAccount(name);
   if (!acc) return user.lower.has(String(name).toLowerCase());
 
+  if (user.lower.has(acc.name.toLowerCase())) return true;
+
+  // Bedrock-Accounts heißen im Spiel wie ihr Java-Account (GEZ_Investor_BE ->
+  // "GEZ_Investor"). Darum nur freigeben, wenn sie selbst angehakt sind - oder
+  // eine Server-Kopie eines angehakten Bedrock-Accounts sind.
+  if (acc.edition === 'bedrock') {
+    const quelle = acc.profile ? getAccount(acc.profile) : null;
+    return !!quelle && quelle.edition === 'bedrock' && user.lower.has(quelle.name.toLowerCase());
+  }
+
   return (
-    user.lower.has(acc.name.toLowerCase()) ||
     user.lower.has(String(authProfileName(acc) || '').toLowerCase()) ||
     (!!acc.mcName && user.lower.has(String(acc.mcName).toLowerCase()))
   );
