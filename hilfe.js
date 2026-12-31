@@ -4,6 +4,22 @@
 // Neuer Eintrag in NEUIGKEITEN = neue id -> das Fenster "Neu" geht nach dem Update einmal auf.
 const NEUIGKEITEN = [
   {
+    "id": "2026-12-31-verzauberungen",
+    "datum": "31.12.2026",
+    "titel": "Verzauberungen, Glint und Item an der Maus",
+    "punkte": [
+      {
+        "text": "Fährst du in der **Steuerung** über ein verzaubertes Item, siehst du jetzt **alle Verzauberungen mit Stufe** – wie im Spiel (z. B. „Schärfe V“, Flüche in Rot). Auch bei verzauberten Büchern."
+      },
+      {
+        "text": "Verzauberte Items **schimmern lila** wie im Spiel (Glint) – im Inventar, in Kisten und Menüs wie dem Auktionshaus."
+      },
+      {
+        "text": "Klickst du ein Item an, **hängt es sofort an deiner Maus**, bis du es ablegst. In Server-Menüs (z. B. Auktionshaus), die Klicks nicht zulassen, springt es – wie im Spiel – gleich wieder zurück."
+      }
+    ]
+  },
+  {
     "id": "2026-12-27-gestoppt",
     "datum": "27.12.2026",
     "titel": "Gestoppte Bots bleiben aus",

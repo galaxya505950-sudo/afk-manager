@@ -1502,6 +1502,82 @@ function behaelterAnzahl(it) {
   return Array.isArray(items) ? items.length : 0;
 }
 
+// ---------- Verzauberungen ----------
+const VERZ_DE = {
+  aqua_affinity: 'Wasseraffinität', bane_of_arthropods: 'Nemesis der Gliederfüßer', binding_curse: 'Fluch der Bindung',
+  blast_protection: 'Explosionsschutz', breach: 'Durchbruch', channeling: 'Entladung', density: 'Dichte',
+  depth_strider: 'Wasserläufer', efficiency: 'Effizienz', feather_falling: 'Federfall', fire_aspect: 'Verbrennung',
+  fire_protection: 'Feuerschutz', flame: 'Flamme', fortune: 'Glück', frost_walker: 'Eisläufer', impaling: 'Harpune',
+  infinity: 'Unendlichkeit', knockback: 'Rückstoß', looting: 'Plünderung', loyalty: 'Treue', luck_of_the_sea: 'Glück des Meeres',
+  lunge: 'Ausfall', lure: 'Köder', mending: 'Reparatur', multishot: 'Mehrfachschuss', piercing: 'Durchschuss', power: 'Stärke',
+  projectile_protection: 'Schusssicher', protection: 'Schutz', punch: 'Schlag', quick_charge: 'Schnellladen',
+  respiration: 'Atmung', riptide: 'Sog', sharpness: 'Schärfe', silk_touch: 'Behutsamkeit', smite: 'Bann',
+  soul_speed: 'Seelenläufer', sweeping_edge: 'Schwungkraft', sweeping: 'Schwungkraft', swift_sneak: 'Huschen',
+  thorns: 'Dornen', unbreaking: 'Haltbarkeit', vanishing_curse: 'Fluch des Verschwindens', wind_burst: 'Windstoß'
+};
+const ROEMISCH = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+
+// Der Server schickt beim Login die Liste der Verzauberungen (ab 1.20.5 sind die
+// Item-Daten nur Nummern) - die merken wir uns, dann stimmen auch eigene Verzauberungen
+function verzRegistryMerken(bot) {
+  try {
+    bot._client.on('registry_data', p => {
+      try {
+        const id = String(p.id || p.codec?.id || '').replace(/^minecraft:/, '');
+        if (id !== 'enchantment') return;
+        const eintraege = p.entries || p.codec?.entries || [];
+        bot.__verzListe = eintraege.map(e => String(e.key || e.id || e.name || '').replace(/^minecraft:/, ''));
+      } catch {}
+    });
+  } catch {}
+}
+
+function verzName(bot, id) {
+  const key = verzKey(bot, id);
+  if (!key) return 'Verzauberung #' + id;
+  return VERZ_DE[key] || key.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function verzKey(bot, id) {
+  let key = '';
+  if (typeof id === 'number') {
+    key = (bot && bot.__verzListe && bot.__verzListe[id]) || '';
+    if (!key) {
+      try { key = bot.registry.enchantments[id]?.name || ''; } catch {}
+    }
+  } else key = String(id || '');
+  return key.replace(/^.*[:/]/, '');
+}
+
+function verzListeAus(bot, daten) {
+  if (!daten) return [];
+  const roh = Array.isArray(daten) ? daten : Array.isArray(daten.enchantments) ? daten.enchantments
+    : daten.levels && typeof daten.levels === 'object' ? Object.entries(daten.levels).map(([id, level]) => ({ id, level })) : [];
+  return roh.map(e => ({ id: e.id !== undefined ? e.id : e.name, lvl: Number(e.level ?? e.lvl ?? 1) || 1 }));
+}
+
+// -> { glint, liste: ['Schärfe V', ...] }
+function verzauberungen(bot, it) {
+  let liste = [];
+  let glintOverride;
+  try {
+    const komp = verzListeAus(bot, itemKomponente(it, 'enchantments'));
+    const buch = verzListeAus(bot, itemKomponente(it, 'stored_enchantments'));
+    liste = komp.concat(buch);
+    const o = itemKomponente(it, 'enchantment_glint_override');
+    if (o !== undefined && o !== null) glintOverride = typeof o === 'object' ? !!(o.value ?? o.glint ?? true) : !!o;
+  } catch {}
+  if (!liste.length && !it.componentMap?.size) {
+    try { liste = (it.enchants || []).map(e => ({ id: e.name, lvl: e.lvl })); } catch {}
+  }
+  const texte = liste.slice(0, 16).map(e => {
+    const n = verzName(bot, e.id);
+    const einzel = /^(mending|silk_touch|infinity|aqua_affinity|channeling|flame|multishot|binding_curse|vanishing_curse)$/.test(verzKey(bot, e.id));
+    return n + (einzel && e.lvl === 1 ? '' : ' ' + (ROEMISCH[e.lvl] || e.lvl));
+  });
+  return { glint: glintOverride !== undefined ? glintOverride : liste.length > 0, liste: texte };
+}
+
 function itemInfo(bot, it, slot, innen) {
   if (!it) return null;
   let dur = null;
@@ -1509,8 +1585,8 @@ function itemInfo(bot, it, slot, innen) {
     const max = it.maxDurability;
     if (max && typeof it.durabilityUsed === 'number' && it.durabilityUsed > 0) dur = Math.max(0, 1 - it.durabilityUsed / max);
   } catch {}
-  let ench = false;
-  try { ench = !!(it.enchants && it.enchants.length); } catch {}
+  let ench = false, enchListe = [];
+  try { const v = verzauberungen(bot, it); ench = v.glint; enchListe = v.liste; } catch {}
   let block = false;
   try { block = !!bot.registry?.blocksByName?.[it.name]; } catch {}
   let name = '';
@@ -1530,6 +1606,7 @@ function itemInfo(bot, it, slot, innen) {
     d: dur == null ? null : Math.round(dur * 1000) / 1000,
     lore: lore.map(x => x.slice(0, 120))
   };
+  if (enchListe.length) info.en = enchListe;
 
   // Vorschau-Daten nur bei den Items, die sie brauchen (haelt die Daten klein)
   try {
@@ -5344,6 +5421,7 @@ async function startBot(name) {
     runtime.bot = bot;
     watchOutgoingChat(name, bot);
     watchInventory(name, bot);
+    if (account.edition !== 'bedrock') verzRegistryMerken(bot);
   } catch (err) {
     runtime.lastError = err.message;
 
@@ -6925,6 +7003,17 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .mc-slot .mc-dur { position: absolute; left: 12%; right: 12%; bottom: 3px; height: 3px; background: #111; border-radius: 2px; overflow: hidden; }
   .mc-slot .mc-dur > i { display: block; height: 100%; }
   .mc-slot.mc-ench svg { filter: drop-shadow(0 0 3px rgba(190, 120, 255, .9)); animation: mcGlow 2.4s ease-in-out infinite; }
+  /* Verzauberungs-Glint wie im Spiel: lila Schimmer, der nur über dem Item läuft */
+  .mc-ench .mc-ico[style*="--tex"]::after, .mc-cursor.mc-ench .mc-ico[style*="--tex"]::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen;
+    background: linear-gradient(115deg, transparent 0%, rgba(167, 84, 255, .0) 30%, rgba(190, 120, 255, .75) 42%, rgba(120, 60, 255, .2) 50%, transparent 60%, rgba(200, 130, 255, .55) 78%, transparent 90%);
+    background-size: 300% 300%; animation: mcGlint 3.2s linear infinite;
+    -webkit-mask: var(--tex) top / 100% auto no-repeat; mask: var(--tex) top / 100% auto no-repeat;
+  }
+  .mc-ench .mc-ico[style*="--tex"] img.mc-tex { filter: drop-shadow(0 0 2px rgba(170, 100, 255, .55)); }
+  @keyframes mcGlint { from { background-position: 100% 0; } to { background-position: -200% 0; } }
+  .mc-tip .mc-verz { margin-top: 3px; color: #aaaaaa; line-height: 1.35; }
+  .mc-tip .mc-verz .mc-fluch { color: #ff5555; }
   @keyframes mcGlow { 50% { filter: drop-shadow(0 0 1px rgba(190,120,255,.4)); } }
   .mc-slot:hover { border-color: var(--accent); }
   .mc-tip { position: fixed; z-index: 50; pointer-events: none; background: #1a0f24; border: 2px solid #3b1d6b; color: #fff; border-radius: 6px; padding: 5px 8px; font-size: 12px; white-space: nowrap; display: none; }
@@ -8904,7 +8993,7 @@ async function stopAllAccounts() {
     var svg = '<svg viewBox="0 0 16 16" aria-hidden="true">' + body + '</svg>';
     // Echte Texturen: Bild zeigen, bei fehlendem Bild bleibt das Symbol
     if (window.MC_TEX && /^[a-z0-9_]+$/.test(id)) {
-      return '<span class="mc-ico"><img class="mc-tex" src="/tex/' + id + '.png" alt="" draggable="false" onerror="this.remove()">' + svg + '</span>';
+      return '<span class="mc-ico"' + (it.e ? ' style="--tex:url(/tex/' + id + '.png)"' : '') + '><img class="mc-tex" src="/tex/' + id + '.png" alt="" draggable="false" onerror="this.remove()">' + svg + '</span>';
     }
     return svg;
   }
@@ -8930,6 +9019,7 @@ async function stopAllAccounts() {
     }
     return '<div class="mc-slot' + (extraCls || '') + (it.e ? ' mc-ench' : '') + '" data-tip="' + esc(it.name) + '" data-c="' + it.c + '"' +
       (it.d != null ? ' data-d="' + Math.round(it.d * 100) + '"' : '') + (it.e ? ' data-e="1"' : '') +
+      (it.en && it.en.length ? ' data-en="' + esc(it.en.join('\n')) + '"' : '') +
       (it.lore && it.lore.length ? ' data-lore="' + esc(it.lore.join('\n')) + '"' : '') +
       (it.inh ? ' data-inh="' + it.inh + '"' : '') + (it.karte != null ? ' data-karte="' + it.karte + '"' : '') + attr + '>' +
       mcIcon(it) + (it.c > 1 ? '<span class="mc-n">' + it.c + '</span>' : '') + dur + '</div>';
@@ -9024,21 +9114,44 @@ async function stopAllAccounts() {
     cursorZeigen(d.cursor);
   }
 
+  var mausX = -100, mausY = -100;
+  function cursorSetzen() {
+    if (!mcCursor) return;
+    // wie im Spiel: das Item hängt mittig an der Maus
+    mcCursor.style.left = (mausX - 17) + 'px';
+    mcCursor.style.top = (mausY - 17) + 'px';
+  }
   function cursorZeigen(it) {
     if (!mcCursor) {
       mcCursor = document.createElement('div');
       mcCursor.className = 'mc-cursor';
       document.body.appendChild(mcCursor);
     }
-    if (!it) { mcCursor.style.display = 'none'; mcCursor.innerHTML = ''; return; }
-    mcCursor.innerHTML = mcIcon(it) + (it.c > 1 ? '<span class="mc-n">' + it.c + '</span>' : '');
+    if (!it) { mcCursor.style.display = 'none'; mcCursor.innerHTML = ''; mcCursor.removeAttribute('data-k'); return; }
+    var k = it.id + '|' + it.c + '|' + (it.e ? 1 : 0);
+    if (mcCursor.getAttribute('data-k') !== k) {
+      mcCursor.innerHTML = mcIcon(it) + (it.c > 1 ? '<span class="mc-n">' + it.c + '</span>' : '');
+      mcCursor.setAttribute('data-k', k);
+    }
+    mcCursor.classList.toggle('mc-ench', !!it.e);
+    cursorSetzen();
     mcCursor.style.display = 'block';
+  }
+  // Sofort nach dem Klick zeigen, nicht erst wenn der Server antwortet
+  function cursorVorab(slotEl, btn) {
+    if (!slotEl || (invState.d && invState.d.cursor) || !slotEl.hasAttribute('data-tip')) return;
+    var liste = invState.d ? (invState.d.win ? (invState.d.win.container || []).concat(invState.d.win.inv || []) : (invState.d.slots || [])) : [];
+    var nr = Number(slotEl.getAttribute('data-slot')), it = null;
+    for (var i = 0; i < liste.length; i++) if (liste[i].s === nr) { it = liste[i]; break; }
+    if (!it) return;
+    var c = btn === 1 ? Math.ceil(it.c / 2) : it.c;
+    cursorZeigen(Object.assign({}, it, { c: c }));
   }
 
   document.addEventListener('pointermove', function (e) {
+    mausX = e.clientX; mausY = e.clientY;
     if (!mcCursor || mcCursor.style.display === 'none') return;
-    mcCursor.style.left = (e.clientX + 6) + 'px';
-    mcCursor.style.top = (e.clientY + 6) + 'px';
+    cursorSetzen();
   });
 
   invItems.addEventListener('contextmenu', function (e) {
@@ -9074,6 +9187,8 @@ async function stopAllAccounts() {
       }, 450);
       return;
     }
+    mausX = e.clientX; mausY = e.clientY;
+    if (!e.shiftKey) cursorVorab(el, btn);
     invKlick(slot, btn, e.shiftKey ? 1 : 0);
   });
 
@@ -9123,7 +9238,9 @@ async function stopAllAccounts() {
   function tipText(slot) {
     return (slot.getAttribute('data-e') ? '<span style="color:#7fd4ff">' : '<span>') + esc(slot.getAttribute('data-tip')) + '</span>' +
       (Number(slot.getAttribute('data-c')) > 1 ? ' <span class="sub">×' + slot.getAttribute('data-c') + '</span>' : '') +
-      (slot.getAttribute('data-e') ? '<br><span class="sub">verzaubert</span>' : '') +
+      (slot.getAttribute('data-en') ? '<div class="mc-verz">' + slot.getAttribute('data-en').split('\n').map(function (v) {
+        return '<div' + (/^Fluch/.test(v) ? ' class="mc-fluch"' : '') + '>' + esc(v) + '</div>';
+      }).join('') + '</div>' : (slot.getAttribute('data-e') ? '<br><span class="sub">verzaubert</span>' : '')) +
       (slot.getAttribute('data-d') ? '<br><span class="sub">Haltbarkeit ' + slot.getAttribute('data-d') + ' %</span>' : '') +
       (slot.getAttribute('data-lore') ? '<div class="mc-lore">' + esc(slot.getAttribute('data-lore')).replace(/\n/g, '<br>') + '</div>' : '') +
       (slot.getAttribute('data-inh') ? '<div class="mc-tip-inh"><span class="sub">Inhalt wird geladen …</span></div>' : '') +
