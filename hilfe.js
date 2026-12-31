@@ -9,10 +9,13 @@ const NEUIGKEITEN = [
     "titel": "Verzauberungen, Glint und Item an der Maus",
     "punkte": [
       {
-        "text": "Fährst du in der **Steuerung** über ein verzaubertes Item, siehst du jetzt **alle Verzauberungen mit Stufe** – wie im Spiel (z. B. „Schärfe V“, Flüche in Rot). Auch bei verzauberten Büchern."
+        "text": "Am **PC** fährst du in der **Steuerung** einfach mit der Maus über ein verzaubertes Item und siehst **alle Verzauberungen mit Stufe** – wie im Spiel (z. B. „Schärfe V“, Flüche in Rot). Auch bei verzauberten Büchern."
       },
       {
-        "text": "Verzauberte Items **schimmern lila** wie im Spiel (Glint) – im Inventar, in Kisten und Menüs wie dem Auktionshaus."
+        "text": "Verzauberte Items haben eine **lila schimmernde Kachel** – im Inventar, in Kisten und Menüs wie dem Auktionshaus."
+      },
+      {
+        "text": "**Am Handy:** Item antippen = auswählen. Darunter erscheint eine Box mit Name, Anzahl, Verzauberungen (und Shulker-Inhalt) und den Knöpfen **Linksklick**, **Rechtsklick**, **Rüber/Schnell** und **Abbrechen**. Hast du schon ein Item auf dem Finger, legt Antippen es direkt ab."
       },
       {
         "text": "Klickst du ein Item an, **hängt es sofort an deiner Maus**, bis du es ablegst. In Server-Menüs (z. B. Auktionshaus), die Klicks nicht zulassen, springt es – wie im Spiel – gleich wieder zurück."

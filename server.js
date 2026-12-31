@@ -7003,16 +7003,29 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .mc-slot .mc-dur { position: absolute; left: 12%; right: 12%; bottom: 3px; height: 3px; background: #111; border-radius: 2px; overflow: hidden; }
   .mc-slot .mc-dur > i { display: block; height: 100%; }
   .mc-slot.mc-ench svg { filter: drop-shadow(0 0 3px rgba(190, 120, 255, .9)); animation: mcGlow 2.4s ease-in-out infinite; }
-  /* Verzauberungs-Glint wie im Spiel: lila Schimmer, der nur über dem Item läuft */
-  .mc-ench .mc-ico[style*="--tex"]::after, .mc-cursor.mc-ench .mc-ico[style*="--tex"]::after {
-    content: ''; position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen;
-    background: linear-gradient(115deg, transparent 0%, rgba(167, 84, 255, .0) 30%, rgba(190, 120, 255, .75) 42%, rgba(120, 60, 255, .2) 50%, transparent 60%, rgba(200, 130, 255, .55) 78%, transparent 90%);
-    background-size: 300% 300%; animation: mcGlint 3.2s linear infinite;
-    -webkit-mask: var(--tex) top / 100% auto no-repeat; mask: var(--tex) top / 100% auto no-repeat;
+  /* Verzauberte Items: lila Kachel mit langsam wanderndem Schimmer (überall gleich, auch am Handy) */
+  .mc-slot.mc-ench, .mc-cursor.mc-ench {
+    background: linear-gradient(135deg, rgba(150, 95, 235, .46) 0%, rgba(72, 40, 135, .30) 40%, rgba(138, 88, 225, .42) 66%, rgba(52, 28, 98, .28) 100%), var(--bg-input);
+    border-color: rgba(160, 110, 255, .35); overflow: hidden;
   }
-  .mc-ench .mc-ico[style*="--tex"] img.mc-tex { filter: drop-shadow(0 0 2px rgba(170, 100, 255, .55)); }
-  @keyframes mcGlint { from { background-position: 100% 0; } to { background-position: -200% 0; } }
-  .mc-tip .mc-verz { margin-top: 3px; color: #aaaaaa; line-height: 1.35; }
+  .mc-cursor.mc-ench { border: 1px solid rgba(160, 110, 255, .45); border-radius: 6px; }
+  .mc-slot.mc-ench::before, .mc-cursor.mc-ench::before {
+    content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: linear-gradient(115deg, transparent 32%, rgba(205, 160, 255, .30) 46%, rgba(170, 110, 255, .10) 52%, transparent 62%);
+    background-size: 260% 260%; animation: mcGlint 4.5s linear infinite;
+  }
+  .mc-slot.mc-ench .mc-ico img.mc-tex, .mc-cursor.mc-ench .mc-ico img.mc-tex { filter: drop-shadow(0 0 2px rgba(180, 120, 255, .45)); }
+  @keyframes mcGlint { from { background-position: 130% 0; } to { background-position: -130% 0; } }
+  .mc-tip .mc-verz, .mc-wahl .mc-verz { margin-top: 3px; color: #aaaaaa; line-height: 1.35; }
+  .mc-wahl .mc-verz .mc-fluch { color: #ff5555; }
+  .mc-slot.mc-gewaehlt { border: 2px solid var(--accent); box-shadow: 0 0 0 2px rgba(79,140,255,.22); }
+  .mc-wahl { margin-top: 12px; }
+  .mc-wahl-box { background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px 14px; font-size: 14px; }
+  .mc-wahl-box .mc-wahl-name { font-size: 16px; font-weight: 700; }
+  .mc-wahl-box .mc-lore { margin-top: 6px; }
+  .mc-wahl-knoepfe { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .mc-wahl-knoepfe button { flex: 1 1 auto; min-width: 0; }
+  .mc-wahl .mc-hint { margin-top: 6px; }
   .mc-tip .mc-verz .mc-fluch { color: #ff5555; }
   @keyframes mcGlow { 50% { filter: drop-shadow(0 0 1px rgba(190,120,255,.4)); } }
   .mc-slot:hover { border-color: var(--accent); }
@@ -7238,6 +7251,7 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
           </div>
           <div class="details-inv" id="detailsInv" style="display:none">
             <div id="invItems"></div>
+            <div id="invWahl" class="mc-wahl" style="display:none"></div>
           </div>
         </div>
 
@@ -8879,6 +8893,7 @@ async function stopAllAccounts() {
     if (d.slots) { renderMcInventory(d); return; }
 
     invItems.innerHTML = '';
+    if (invState.wahl !== null) wahlWeg();
 
     if (!d.inventory.length) {
       var empty = document.createElement('div');
@@ -8993,7 +9008,7 @@ async function stopAllAccounts() {
     var svg = '<svg viewBox="0 0 16 16" aria-hidden="true">' + body + '</svg>';
     // Echte Texturen: Bild zeigen, bei fehlendem Bild bleibt das Symbol
     if (window.MC_TEX && /^[a-z0-9_]+$/.test(id)) {
-      return '<span class="mc-ico"' + (it.e ? ' style="--tex:url(/tex/' + id + '.png)"' : '') + '><img class="mc-tex" src="/tex/' + id + '.png" alt="" draggable="false" onerror="this.remove()">' + svg + '</span>';
+      return '<span class="mc-ico"><img class="mc-tex" src="/tex/' + id + '.png" alt="" draggable="false" onerror="this.remove()">' + svg + '</span>';
     }
     return svg;
   }
@@ -9107,11 +9122,15 @@ async function stopAllAccounts() {
       (!d.win && d.nearWorkbench ? '<button class="small" data-inv-workbench>🛠 Werkbank öffnen</button>' : '') +
       (!d.win ? '<button class="small ghost" data-inv-close title="Legt Items aus dem Crafting-Feld zurück">Crafting leeren</button>' : '') +
       '</div>';
-    html += '<div class="mc-hint">Klick = nehmen/ablegen · Rechtsklick = halbieren/1 ablegen · Shift+Klick = schnell verschieben · Ziehen = verschieben' +
+    var amHandy = window.matchMedia && window.matchMedia('(hover: none)').matches;
+    html += '<div class="mc-hint">' + (amHandy
+      ? 'Antippen = auswählen (Infos + Knöpfe darunter) · Mit Item auf dem Finger antippen = ablegen · Ziehen = verschieben · Lange drücken = Vorschau'
+      : 'Klick = nehmen/ablegen · Rechtsklick = halbieren/1 ablegen · Shift+Klick = schnell verschieben · Ziehen = verschieben · Drüberfahren = Infos') +
       (invState.msg ? ' · <span style="color:#ff5c6c">' + esc(invState.msg) + '</span>' : '') + '</div>';
 
     invItems.innerHTML = html;
     cursorZeigen(d.cursor);
+    wahlAuffrischen();
   }
 
   var mausX = -100, mausY = -100;
@@ -9198,7 +9217,19 @@ async function stopAllAccounts() {
       clearTimeout(invState.langTimer);
       var wk = invState.warteKlick;
       invState.warteKlick = null;
-      invKlick(wk.slot, wk.btn, 0);
+      var tz = document.elementFromPoint(e.clientX, e.clientY);
+      var zielEl = tz && tz.closest('#invItems [data-slot]');
+      var gezogen = zielEl && Number(zielEl.getAttribute('data-slot')) !== wk.slot;
+      if (gezogen || (invState.d && invState.d.cursor)) {
+        // gezogen oder etwas auf der Maus -> wie bisher klicken/ablegen
+        wahlWeg();
+        invKlick(wk.slot, wk.btn, 0);
+      } else {
+        // Am Handy: Item antippen = auswählen, Box darunter zeigt alles
+        if (invState.wahl === wk.slot) wahlWeg(); else wahlSetzen(wk.slot);
+        invState.from = null;
+        return;
+      }
     }
     if (invState.from === null) return;
     var from = invState.from;
@@ -9255,7 +9286,10 @@ async function stopAllAccounts() {
     tip.style.top = Math.max(8, oben) + 'px';
   }
 
-  function tipNachladen(slot, tip, x, y) {
+  function tipNachladen(slot, tip, x, y, box) {
+    // box: Auswahl-Box am Handy statt schwebendem Tooltip
+    var aktuell = box ? function () { return invState.wahlEl === slot; } : function () { return tipSlotEl === slot; };
+    var setzen = box ? function () {} : function () { tipPosition(tip, x, y); };
     var a = selectedControlAccount();
     if (!a) return;
     var imFenster = !!(invState.d && invState.d.win);
@@ -9265,7 +9299,7 @@ async function stopAllAccounts() {
     if (inhBox && nr !== null) {
       var key = a.username + '|' + (imFenster ? 'w' : 'i') + '|' + nr + '|' + slot.getAttribute('data-tip') + '|' + slot.getAttribute('data-inh');
       var zeigen = function (liste) {
-        if (tipSlotEl !== slot) return;
+        if (!aktuell()) return;
         var max = 27;
         liste.forEach(function (it) { if (it.s + 1 > max) max = it.s + 1; });
         max = Math.min(64, Math.ceil(max / 9) * 9);
@@ -9274,7 +9308,7 @@ async function stopAllAccounts() {
         var html = '<div class="mc-mini-grid">';
         for (var i = 0; i < max; i++) html += mcSlotHtml(nach[i] || null, ' mc-mini');
         inhBox.innerHTML = html + '</div>';
-        tipPosition(tip, x, y);
+        setzen();
       };
       var c = inhaltCache[key];
       if (c && Date.now() - c.t < 5000) zeigen(c.liste);
@@ -9285,7 +9319,7 @@ async function stopAllAccounts() {
             var liste = (d && d.inh) || [];
             inhaltCache[key] = { t: Date.now(), liste: liste };
             zeigen(liste);
-          }).catch(function () { if (tipSlotEl === slot) inhBox.innerHTML = '<span class="sub">Inhalt nicht verfügbar.</span>'; });
+          }).catch(function () { if (aktuell()) inhBox.innerHTML = '<span class="sub">Inhalt nicht verfügbar.</span>'; });
       }
     }
 
@@ -9293,11 +9327,11 @@ async function stopAllAccounts() {
     if (kBox) {
       var kKey = (a.server || 'default') + '/' + slot.getAttribute('data-karte');
       var malen = function (buf) {
-        if (tipSlotEl !== slot) return;
+        if (!aktuell()) return;
         if (!buf) {
           kBox.innerHTML = '<div class="sub">Kartenbild noch nicht da – der Bot muss die Karte<br>einmal selbst im Inventar haben.</div>';
         } else karteZeichnen(kBox.querySelector('canvas'), buf);
-        tipPosition(tip, x, y);
+        setzen();
       };
       var kc = kartenCache[kKey];
       if (kc && Date.now() - kc.t < 30000) malen(kc.buf);
@@ -9323,6 +9357,67 @@ async function stopAllAccounts() {
     tipFest = !!fest;
     tip.classList.toggle('mc-tip-fest', tipFest);
   }
+
+  // ---------- Handy: Item antippen -> Box darunter mit Infos und Knöpfen ----------
+  var invWahl = document.getElementById('invWahl');
+  invState.wahl = null; invState.wahlEl = null; invState.wahlKey = ''; invState.wahlOrt = '';
+  function wahlOrt() { var d = invState.d; return d && d.win ? 'w:' + (d.win.id || '') + ':' + (d.win.title || '') : 'inv'; }
+  function wahlWeg() {
+    invState.wahl = null; invState.wahlEl = null; invState.wahlKey = '';
+    invWahl.style.display = 'none'; invWahl.innerHTML = '';
+    var alt = invItems.querySelector('.mc-gewaehlt');
+    if (alt) alt.classList.remove('mc-gewaehlt');
+  }
+  function wahlZeichnen(el) {
+    var key = el.getAttribute('data-tip') + '|' + el.getAttribute('data-c') + '|' + (el.getAttribute('data-en') || '') + '|' + (el.getAttribute('data-lore') || '');
+    var alt = invItems.querySelector('.mc-gewaehlt');
+    if (alt && alt !== el) alt.classList.remove('mc-gewaehlt');
+    el.classList.add('mc-gewaehlt');
+    invState.wahlEl = el;
+    if (key === invState.wahlKey && invWahl.style.display !== 'none') return;
+    invState.wahlKey = key;
+    var c = Number(el.getAttribute('data-c')) || 1;
+    var imFenster = !!(invState.d && invState.d.win);
+    invWahl.innerHTML = '<div class="mc-wahl-box">' +
+      '<div class="mc-wahl-name"' + (el.getAttribute('data-e') ? ' style="color:#7fd4ff"' : '') + '>' + esc(el.getAttribute('data-tip')) + '</div>' +
+      '<div class="sub">' + c + ' Stück</div>' +
+      tipText(el).replace(/^<span[^>]*>.*?<\/span>(\s*<span class="sub">×\d+<\/span>)?/, '') +
+      '</div>' +
+      '<div class="mc-wahl-knoepfe">' +
+        '<button class="small" data-wahl="0">Linksklick</button>' +
+        '<button class="small" data-wahl="1">Rechtsklick</button>' +
+        '<button class="small ghost" data-wahl="s">' + (imFenster ? 'Rüber' : 'Schnell') + '</button>' +
+        '<button class="small ghost" data-wahl="x">Abbrechen</button>' +
+      '</div>' +
+      '<div class="mc-hint">Linksklick: nehmen bzw. im Menü auswählen · Rechtsklick: halben Stapel nehmen · ' + (imFenster ? 'Rüber: ins andere Inventar' : 'Schnell: in Hotbar/Inventar verschieben') + '</div>';
+    invWahl.style.display = 'block';
+    tipNachladen(el, invWahl, 0, 0, true);
+  }
+  function wahlSetzen(slot) {
+    var el = invItems.querySelector('[data-slot="' + slot + '"]');
+    if (!el || !el.hasAttribute('data-tip')) { wahlWeg(); return; }
+    invState.wahl = slot; invState.wahlOrt = wahlOrt(); invState.wahlKey = '';
+    wahlZeichnen(el);
+  }
+  // nach jedem Neuzeichnen: Auswahl behalten, solange das Item noch da ist
+  function wahlAuffrischen() {
+    if (invState.wahl === null) return;
+    if (invState.wahlOrt !== wahlOrt() || (invState.d && invState.d.cursor)) { wahlWeg(); return; }
+    var el = invItems.querySelector('[data-slot="' + invState.wahl + '"]');
+    if (!el || !el.hasAttribute('data-tip')) { wahlWeg(); return; }
+    wahlZeichnen(el);
+  }
+  invWahl.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-wahl]');
+    if (!b || invState.wahl === null) return;
+    var w = b.getAttribute('data-wahl'), slot = invState.wahl;
+    // aufgenommenes Item über dem Slot zeigen (am Handy gibt es keine Maus)
+    var r = invState.wahlEl && invState.wahlEl.getBoundingClientRect();
+    if (r) { mausX = r.left + r.width / 2 + 10; mausY = r.top + r.height / 2 + 10; }
+    wahlWeg();
+    if (w === 'x') return;
+    invKlick(slot, w === '1' ? 1 : 0, w === 's' ? 1 : 0);
+  });
 
   function tipWeg() {
     tipSlotEl = null; tipFest = false;
