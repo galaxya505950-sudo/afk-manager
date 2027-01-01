@@ -4261,6 +4261,8 @@ app.post('/api/accounts/:name/rename', requireAuth, async (req, res) => {
 
 // Account umbenennen (stoppt den Bot). loginNameBehalten: der gespeicherte
 // Microsoft-Login hängt am Login-Namen - beim automatischen Umbenennen behalten.
+// Module melden sich hier an, um beim Umbenennen ihre Daten mitzunehmen
+const umbenennenHaken = [];
 async function accountUmbenennen(old, nn, { loginNameBehalten = false } = {}) {
   {
     await stopBot(old);
@@ -4309,6 +4311,9 @@ async function accountUmbenennen(old, nn, { loginNameBehalten = false } = {}) {
     if (manuellGestoppt.delete(old)) manuellGestoppt.add(nn);
     saveMeta();
     ansichtenUmbenennen(old, nn);
+    for (const f of umbenennenHaken) {
+      try { f(old, nn); } catch (err) { console.warn('[UMBENENNEN]', err.message); }
+    }
   }
 }
 
