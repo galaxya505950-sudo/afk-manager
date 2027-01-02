@@ -1502,6 +1502,28 @@ function behaelterAnzahl(it) {
   return Array.isArray(items) ? items.length : 0;
 }
 
+// ---------- Farbige Item-Texte (Name, Lore, Verzauberungen) wie im Spiel ----------
+let nbtLib = null;
+try { nbtLib = require('prismarine-nbt'); } catch {}
+function nbtEinfach(v) {
+  try { if (v && typeof v === 'object' && v.type && 'value' in v && nbtLib) return nbtLib.simplify(v); } catch {}
+  return v;
+}
+// Text-Komponente -> "§e..."-Text; standardFarbe greift, wenn die Komponente selbst keine Farbe hat
+function komponenteMotd(bot, v, standardFarbe) {
+  try {
+    if (v === undefined || v === null) return '';
+    let w = nbtEinfach(v);
+    if (Array.isArray(w)) w = w.map(nbtEinfach);
+    if (typeof w === 'string' && /^\s*[[{"]/.test(w)) { try { w = JSON.parse(w); } catch {} }
+    const Kl = bot.__chatKl || (bot.__chatKl = require('prismarine-chat')(bot.registry));
+    let m = chatKomponenteZuMotd(Kl, w, 200);
+    const eigeneFarbe = w && typeof w === 'object' && !Array.isArray(w) && w.color;
+    if (m && standardFarbe && !eigeneFarbe && !/^§(#[0-9a-fA-F]{6}|[0-9a-fA-F])/.test(m)) m = standardFarbe + m;
+    return m;
+  } catch { return ''; }
+}
+
 // ---------- Verzauberungen ----------
 const VERZ_DE = {
   aqua_affinity: 'Wasseraffinität', bane_of_arthropods: 'Nemesis der Gliederfüßer', binding_curse: 'Fluch der Bindung',
@@ -1527,6 +1549,17 @@ function verzRegistryMerken(bot) {
         if (id !== 'enchantment') return;
         const eintraege = p.entries || p.codec?.entries || [];
         bot.__verzListe = eintraege.map(e => String(e.key || e.id || e.name || '').replace(/^minecraft:/, ''));
+        // Eigene Verzauberungen des Servers bringen Name und Farbe gleich mit
+        bot.__verzMotd = eintraege.map(e => {
+          try {
+            const wert = nbtEinfach(e.value);
+            const d = wert && wert.description;
+            if (!d) return '';
+            const dd = nbtEinfach(d);
+            if (dd && typeof dd === 'object' && dd.translate && !dd.color && !dd.extra) return '';
+            return komponenteMotd(bot, dd, '§7');
+          } catch { return ''; }
+        });
       } catch {}
     });
   } catch {}
@@ -1571,9 +1604,14 @@ function verzauberungen(bot, it) {
     try { liste = (it.enchants || []).map(e => ({ id: e.name, lvl: e.lvl })); } catch {}
   }
   const texte = liste.slice(0, 16).map(e => {
-    const n = verzName(bot, e.id);
-    const einzel = /^(mending|silk_touch|infinity|aqua_affinity|channeling|flame|multishot|binding_curse|vanishing_curse)$/.test(verzKey(bot, e.id));
-    return n + (einzel && e.lvl === 1 ? '' : ' ' + (ROEMISCH[e.lvl] || e.lvl));
+    const key = verzKey(bot, e.id);
+    const einzel = /^(mending|silk_touch|infinity|aqua_affinity|channeling|flame|multishot|binding_curse|vanishing_curse)$/.test(key);
+    const stufe = einzel && e.lvl === 1 ? '' : ' ' + (ROEMISCH[e.lvl] || e.lvl);
+    // eigene Server-Verzauberung mit eigener Farbe (z. B. "Eternal" gelb)
+    const eigen = typeof e.id === 'number' && bot && bot.__verzMotd && bot.__verzMotd[e.id];
+    if (eigen && !VERZ_DE[key]) return eigen + stufe;
+    const farbe = /curse/.test(key) ? '§c' : '§7';
+    return farbe + verzName(bot, e.id) + stufe;
   });
   return { glint: glintOverride !== undefined ? glintOverride : liste.length > 0, liste: texte };
 }
@@ -1589,12 +1627,17 @@ function itemInfo(bot, it, slot, innen) {
   try { const v = verzauberungen(bot, it); ench = v.glint; enchListe = v.liste; } catch {}
   let block = false;
   try { block = !!bot.registry?.blocksByName?.[it.name]; } catch {}
-  let name = '';
-  try { name = it.customName ? itemText(it.customName) : ''; } catch {}
-  let lore = [];
+  let name = '', nameMotd = '';
+  try { name = it.customName ? itemText(nbtEinfach(it.customName)) : ''; } catch {}
+  try { nameMotd = it.customName ? komponenteMotd(bot, it.customName) : ''; } catch {}
+  let lore = [], loreMotd = [];
   try {
     const l = it.customLore;
-    if (Array.isArray(l)) lore = l.map(itemText).filter(Boolean).slice(0, 12);
+    if (Array.isArray(l)) {
+      lore = l.map(x => itemText(nbtEinfach(x))).filter(Boolean).slice(0, 12);
+      // Lore ohne eigene Farbe ist im Spiel lila
+      loreMotd = l.slice(0, 12).map(x => komponenteMotd(bot, x, '§5')).filter(x => x.replace(/§(#[0-9a-fA-F]{6}|.)/g, '').trim());
+    }
   } catch {}
   const info = {
     s: slot,
@@ -1607,6 +1650,8 @@ function itemInfo(bot, it, slot, innen) {
     lore: lore.map(x => x.slice(0, 120))
   };
   if (enchListe.length) info.en = enchListe;
+  if (nameMotd && /§/.test(nameMotd)) info.nm = nameMotd.slice(0, 160);
+  if (loreMotd.length && loreMotd.some(x => /§/.test(x))) info.lm = loreMotd.map(x => x.slice(0, 200));
 
   // Vorschau-Daten nur bei den Items, die sie brauchen (haelt die Daten klein)
   try {
@@ -7022,6 +7067,8 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .mc-slot.mc-ench .mc-ico img.mc-tex, .mc-cursor.mc-ench .mc-ico img.mc-tex { filter: drop-shadow(0 0 2px rgba(180, 120, 255, .45)); }
   @keyframes mcGlint { from { background-position: 130% 0; } to { background-position: -130% 0; } }
   .mc-tip .mc-verz, .mc-wahl .mc-verz { margin-top: 3px; color: #aaaaaa; line-height: 1.35; }
+  .mc-lore-farbig { color: #aa00aa; }
+  .mc-tip .mc-tip-name .mc-bold, .mc-wahl .mc-bold { font-weight: 800; }
   .mc-wahl .mc-verz .mc-fluch { color: #ff5555; }
   .mc-slot.mc-gewaehlt { border: 2px solid var(--accent); box-shadow: 0 0 0 2px rgba(79,140,255,.22); }
   .mc-wahl { margin-top: 12px; }
@@ -7031,6 +7078,14 @@ const INDEX_HTML = String.raw`<!DOCTYPE html>
   .mc-wahl-knoepfe { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   .mc-wahl-knoepfe button { flex: 1 1 auto; min-width: 0; }
   .mc-wahl .mc-hint { margin-top: 6px; }
+  .mc-wahl .mc-tip-inh { margin-top: 10px; }
+  .mc-inh-titel { font-weight: 700; margin-bottom: 6px; }
+  .mc-wahl .mc-lore { font-size: inherit; line-height: 1.35; }
+  .mc-inh-gross { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 4px; }
+  .mc-inh-gross .mc-slot.mc-inh-slot { width: auto; min-width: 0; height: auto; aspect-ratio: 1; padding: 0; }
+  .mc-inh-gross .mc-slot.mc-inh-slot.mc-gewaehlt { border-width: 2px; }
+  .mc-inh-summe { margin-top: 6px; }
+  .mc-inh-info:not(:empty) { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--bg-card, rgba(0,0,0,.2)); border: 1px solid var(--border-color); font-size: 13px; }
   .mc-tip .mc-verz .mc-fluch { color: #ff5555; }
   @keyframes mcGlow { 50% { filter: drop-shadow(0 0 1px rgba(190,120,255,.4)); } }
   .mc-slot:hover { border-color: var(--accent); }
@@ -9040,6 +9095,8 @@ async function stopAllAccounts() {
     return '<div class="mc-slot' + (extraCls || '') + (it.e ? ' mc-ench' : '') + '" data-tip="' + esc(it.name) + '" data-c="' + it.c + '"' +
       (it.d != null ? ' data-d="' + Math.round(it.d * 100) + '"' : '') + (it.e ? ' data-e="1"' : '') +
       (it.en && it.en.length ? ' data-en="' + esc(it.en.join('\n')) + '"' : '') +
+      (it.nm ? ' data-nm="' + esc(it.nm) + '"' : '') +
+      (it.lm && it.lm.length ? ' data-lm="' + esc(it.lm.join('\n')) + '"' : '') +
       (it.lore && it.lore.length ? ' data-lore="' + esc(it.lore.join('\n')) + '"' : '') +
       (it.inh ? ' data-inh="' + it.inh + '"' : '') + (it.karte != null ? ' data-karte="' + it.karte + '"' : '') + attr + '>' +
       mcIcon(it) + (it.c > 1 ? '<span class="mc-n">' + it.c + '</span>' : '') + dur + '</div>';
@@ -9271,14 +9328,26 @@ async function stopAllAccounts() {
     x.putImageData(bild, 0, 0);
   }
 
-  function tipText(slot) {
-    return (slot.getAttribute('data-e') ? '<span style="color:#7fd4ff">' : '<span>') + esc(slot.getAttribute('data-tip')) + '</span>' +
-      (Number(slot.getAttribute('data-c')) > 1 ? ' <span class="sub">×' + slot.getAttribute('data-c') + '</span>' : '') +
+  // "§eText" -> farbiges HTML (wie im Spiel)
+  function mcFarbig(motd) {
+    motd = String(motd || '');
+    if (motd.indexOf('§') < 0 || typeof motdNodes !== 'function') return esc(motd.replace(/§(#[0-9a-fA-F]{6}|.)/g, ''));
+    var d = document.createElement('span');
+    d.appendChild(motdNodes(motd));
+    return d.innerHTML;
+  }
+  function tipText(slot, ohneName) {
+    var nm = slot.getAttribute('data-nm');
+    var kopf = ohneName ? '' : (nm ? '<span class="mc-tip-name">' + mcFarbig(nm) + '</span>'
+        : (slot.getAttribute('data-e') ? '<span class="mc-tip-name" style="color:#55ffff">' : '<span class="mc-tip-name">') + esc(slot.getAttribute('data-tip')) + '</span>') +
+      (Number(slot.getAttribute('data-c')) > 1 ? ' <span class="sub">×' + slot.getAttribute('data-c') + '</span>' : '');
+    return kopf +
       (slot.getAttribute('data-en') ? '<div class="mc-verz">' + slot.getAttribute('data-en').split('\n').map(function (v) {
-        return '<div' + (/^Fluch/.test(v) ? ' class="mc-fluch"' : '') + '>' + esc(v) + '</div>';
+        return '<div>' + mcFarbig(v) + '</div>';
       }).join('') + '</div>' : (slot.getAttribute('data-e') ? '<br><span class="sub">verzaubert</span>' : '')) +
-      (slot.getAttribute('data-d') ? '<br><span class="sub">Haltbarkeit ' + slot.getAttribute('data-d') + ' %</span>' : '') +
-      (slot.getAttribute('data-lore') ? '<div class="mc-lore">' + esc(slot.getAttribute('data-lore')).replace(/\n/g, '<br>') + '</div>' : '') +
+      (slot.getAttribute('data-lm') ? '<div class="mc-lore mc-lore-farbig">' + slot.getAttribute('data-lm').split('\n').map(mcFarbig).join('<br>') + '</div>'
+        : slot.getAttribute('data-lore') ? '<div class="mc-lore">' + esc(slot.getAttribute('data-lore')).replace(/\n/g, '<br>') + '</div>' : '') +
+      (slot.getAttribute('data-d') ? '<div class="sub" style="margin-top:3px">Haltbarkeit ' + slot.getAttribute('data-d') + ' %</div>' : '') +
       (slot.getAttribute('data-inh') ? '<div class="mc-tip-inh"><span class="sub">Inhalt wird geladen …</span></div>' : '') +
       (slot.getAttribute('data-karte') ? '<div class="mc-tip-karte"><canvas width="128" height="128"></canvas><div class="sub">Karte #' + esc(slot.getAttribute('data-karte')) + '</div></div>' : '');
   }
@@ -9310,6 +9379,17 @@ async function stopAllAccounts() {
         max = Math.min(64, Math.ceil(max / 9) * 9);
         var nach = {};
         liste.forEach(function (it) { nach[it.s] = it; });
+        if (box) {
+          // Handy: großes Raster wie im Spiel + Zusammenfassung, antippen zeigt Details
+          var summe = {};
+          liste.forEach(function (it) { var k = it.name || it.id; summe[k] = (summe[k] || 0) + (it.c || 1); });
+          var top = Object.keys(summe).sort(function (x, y) { return summe[y] - summe[x]; }).slice(0, 3)
+            .map(function (k) { return summe[k] + '× ' + esc(k); }).join(' · ');
+          var g = '<div class="mc-inh-titel">Inhalt' + (liste.length ? '' : ': leer') + '</div><div class="mc-inh-gross">';
+          for (var j = 0; j < max; j++) g += mcSlotHtml(nach[j] || null, ' mc-inh-slot');
+          inhBox.innerHTML = g + '</div>' + (top ? '<div class="sub mc-inh-summe">' + top + '</div>' : '') + '<div class="mc-inh-info"></div>';
+          return;
+        }
         var html = '<div class="mc-mini-grid">';
         for (var i = 0; i < max; i++) html += mcSlotHtml(nach[i] || null, ' mc-mini');
         inhBox.innerHTML = html + '</div>';
@@ -9374,7 +9454,7 @@ async function stopAllAccounts() {
     if (alt) alt.classList.remove('mc-gewaehlt');
   }
   function wahlZeichnen(el) {
-    var key = el.getAttribute('data-tip') + '|' + el.getAttribute('data-c') + '|' + (el.getAttribute('data-en') || '') + '|' + (el.getAttribute('data-lore') || '');
+    var key = el.getAttribute('data-tip') + '|' + el.getAttribute('data-c') + '|' + (el.getAttribute('data-en') || '') + '|' + (el.getAttribute('data-lm') || el.getAttribute('data-lore') || '');
     var alt = invItems.querySelector('.mc-gewaehlt');
     if (alt && alt !== el) alt.classList.remove('mc-gewaehlt');
     el.classList.add('mc-gewaehlt');
@@ -9384,9 +9464,9 @@ async function stopAllAccounts() {
     var c = Number(el.getAttribute('data-c')) || 1;
     var imFenster = !!(invState.d && invState.d.win);
     invWahl.innerHTML = '<div class="mc-wahl-box">' +
-      '<div class="mc-wahl-name"' + (el.getAttribute('data-e') ? ' style="color:#7fd4ff"' : '') + '>' + esc(el.getAttribute('data-tip')) + '</div>' +
+      '<div class="mc-wahl-name"' + (!el.getAttribute('data-nm') && el.getAttribute('data-e') ? ' style="color:#55ffff"' : '') + '>' + (el.getAttribute('data-nm') ? mcFarbig(el.getAttribute('data-nm')) : esc(el.getAttribute('data-tip'))) + '</div>' +
       '<div class="sub">' + c + ' Stück</div>' +
-      tipText(el).replace(/^<span[^>]*>.*?<\/span>(\s*<span class="sub">×\d+<\/span>)?/, '') +
+      tipText(el, true) +
       '</div>' +
       '<div class="mc-wahl-knoepfe">' +
         '<button class="small" data-wahl="0">Linksklick</button>' +
@@ -9413,6 +9493,17 @@ async function stopAllAccounts() {
     wahlZeichnen(el);
   }
   invWahl.addEventListener('click', function (e) {
+    // Item in der Shulker-Vorschau antippen -> Name, Verzauberungen usw. darunter
+    var inh = e.target.closest('.mc-inh-gross .mc-slot[data-tip]');
+    if (inh) {
+      var info = invWahl.querySelector('.mc-inh-info');
+      var vorher = invWahl.querySelector('.mc-inh-gross .mc-gewaehlt');
+      if (vorher) vorher.classList.remove('mc-gewaehlt');
+      if (vorher === inh) { if (info) info.innerHTML = ''; return; }
+      inh.classList.add('mc-gewaehlt');
+      if (info) info.innerHTML = tipText(inh);
+      return;
+    }
     var b = e.target.closest('[data-wahl]');
     if (!b || invState.wahl === null) return;
     var w = b.getAttribute('data-wahl'), slot = invState.wahl;

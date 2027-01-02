@@ -4,6 +4,19 @@
 // Neuer Eintrag in NEUIGKEITEN = neue id -> das Fenster "Neu" geht nach dem Update einmal auf.
 const NEUIGKEITEN = [
   {
+    "id": "2027-01-02-farben",
+    "datum": "02.01.2027",
+    "titel": "Items wie im Spiel, Shulker-Inhalt am Handy",
+    "punkte": [
+      {
+        "text": "Namen, Lore und Verzauberungen haben jetzt **die Farben wie im Spiel** – auch eigene Verzauberungen vom Server (z. B. gelb oder lila). Flüche sind rot."
+      },
+      {
+        "text": "**Am Handy:** Tippst du eine Shulker-Kiste an, siehst du darunter den **ganzen Inhalt als Raster** mit Zusammenfassung. Tippst du ein Item darin an, stehen Name und Verzauberungen darunter."
+      }
+    ]
+  },
+  {
     "id": "2026-12-31-verzauberungen",
     "datum": "31.12.2026",
     "titel": "Verzauberungen, Glint und Item an der Maus",
